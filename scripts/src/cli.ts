@@ -16,6 +16,7 @@ export type ParsedArgs = {
 export const commands: Record<string, () => Promise<{ run(args: ParsedArgs): Promise<void> }>> = {
   'new-run': () => import('./commands/new-run.js'),
   approve: () => import('./commands/approve.js'),
+  'auth-detect': () => import('./commands/auth-detect.js'),
   cleanup: () => import('./commands/cleanup.js'),
   discover: () => import('./commands/discover.js'),
   init: () => import('./commands/init.js'),
@@ -70,7 +71,7 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   } catch (e) {
     console.error(e instanceof Error ? e.message : String(e));
-    return 1;
+    return e instanceof UsageError ? 2 : 1;
   }
 }
 

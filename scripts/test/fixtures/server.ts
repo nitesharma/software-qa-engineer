@@ -73,7 +73,10 @@ async function readBody(req: IncomingMessage): Promise<string> {
 const loginPage = (error = '') =>
   `<!doctype html><html lang="en"><head><title>Login</title></head><body><main><h1>Log in</h1>${error ? `<p role="alert">${error}</p>` : ''}` +
   `<form method="post" action="/login"><label for="e">Email</label><input id="e" name="email" type="text">` +
-  `<label for="p">Password</label><input id="p" name="password" type="password"><button type="submit">Log in</button></form></main></body></html>`;
+  `<label for="p">Password</label><input id="p" name="password" type="password">` +
+  `<label for="rm"><input id="rm" name="remember" type="checkbox"> Remember me</label><button type="submit">Log in</button></form>` +
+  `<p><a href="/reset">Forgot password?</a> <a href="/signup-bad">Sign up</a></p>` +
+  `<button type="button">Continue with Google</button></main></body></html>`;
 
 /** Test credentials accepted by the fixture login and mock Supabase token endpoint. */
 export const FIXTURE_PASSWORD = 'fixture-pass';
@@ -83,6 +86,23 @@ const sessions = new Set<string>();
 routes['POST /__reset-sessions'] = (_req, res) => { sessions.clear(); res.writeHead(204); res.end(); };
 
 routes['GET /login'] = html(loginPage());
+/** Minimal pages for auth-detect; Task 7 fleshes these out. */
+routes['GET /signup-bad'] = page(
+  'Sign up',
+  '<form method="post" action="/signup-bad"><label for="se">Email</label><input id="se" name="email" type="text">' +
+    '<label for="sp">Password</label><input id="sp" name="password" type="password"><button type="submit">Create account</button></form>',
+);
+routes['GET /reset'] = page(
+  'Reset password',
+  '<form method="post" action="/reset"><label for="re">Email</label><input id="re" name="email" type="text"><button type="submit">Send reset link</button></form>',
+);
+/** OTP-only login: no password field. */
+routes['GET /otp-login'] = page(
+  'Verify',
+  '<form><label for="oe">Phone or email</label><input id="oe" name="contact" type="text">' +
+    '<label for="oc">Code</label><input id="oc" name="code" type="text" autocomplete="one-time-code" maxlength="6" inputmode="numeric">' +
+    '<button type="submit">Verify</button></form>',
+);
 routes['GET /logout'] = (_req, res) => {
   sessions.clear();
   res.writeHead(302, { location: '/login', 'set-cookie': 'sid=; Path=/; Max-Age=0' });

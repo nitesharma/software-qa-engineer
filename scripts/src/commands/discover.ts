@@ -15,7 +15,8 @@ export type FormInfo = {
   fields: { name: string | null; label: string | null; type: string; required: boolean; autocomplete: string | null }[];
 };
 
-export type ApiCall = { method: string; url: string; status: number; ms: number; bytes: number };
+/** `blocked` marks a mutation (non-GET/HEAD) that discover aborted instead of sending; status is 0. bytes is -1 when the body never finished. */
+export type ApiCall = { method: string; url: string; status: number; ms: number; bytes: number; blocked?: boolean };
 
 export type DiscoverData = {
   byRole: Record<string, { routes: string[]; forms: FormInfo[]; api: ApiCall[] }>;
@@ -28,6 +29,7 @@ const MAX_BUTTON_CLICKS = 5;
 const MAX_BUTTONS_SCANNED = 20;
 const NAV_TIMEOUT_MS = 15_000;
 const URL_CHANGE_TIMEOUT_MS = 1_000;
+const BODY_TIMEOUT_MS = 2_000;
 const UNSAFE_BUTTON = /log ?out|sign ?out|delete|remove/i;
 
 /** `pathname + '?' + sorted query keys`: the dedupe key for a URL. */
@@ -80,13 +82,26 @@ const buttonProbe = (i: number) => `(() => {
   const b = document.querySelectorAll('button:not([type=submit])')[${i}];
   if (!b) return null;
   if (b.closest('form')) return { clickable: false };
-  const text = (b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '');
+  const text = [b.textContent, b.getAttribute('aria-label'), b.getAttribute('title'), b.getAttribute('data-testid'), b.id].join(' ');
   return { clickable: !${UNSAFE_BUTTON}.test(text) };
 })()`;
 
 type RoleData = DiscoverData['byRole'][string];
 
-async function crawlRole(ctx: Ctx, context: BrowserContext): Promise<RoleData> {
+const firstLine = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split('\n')[0];
+
+/** Resolves with the body length, or -1 if the body does not finish in time (long-poll, streaming). */
+async function bodyLength(res: Response): Promise<number> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<number>((r) => { timer = setTimeout(() => r(-1), BODY_TIMEOUT_MS); });
+  try {
+    return await Promise.race([res.body().then((b) => b.length, () => -1), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function crawlRole(ctx: Ctx, context: BrowserContext, warnings: string[]): Promise<RoleData> {
   const base = new URL(ctx.config.baseUrl);
   const { maxPages, exclude } = ctx.config.crawl;
   const routes: string[] = [];
@@ -96,6 +111,23 @@ async function crawlRole(ctx: Ctx, context: BrowserContext): Promise<RoleData> {
   const api: ApiCall[] = [];
   const pending: Promise<void>[] = [];
   const started = new WeakMap<Request, number>();
+
+  // Read-only guard: never send a mutation, never navigate to an excluded or other-origin URL.
+  await context.route('**/*', async (route) => {
+    const req = route.request();
+    const u = new URL(req.url());
+    const method = req.method();
+    if (method !== 'GET' && method !== 'HEAD') {
+      if (u.origin === base.origin) api.push({ method, url: u.pathname + u.search, status: 0, ms: 0, bytes: 0, blocked: true });
+      await route.abort('blockedbyclient');
+      return;
+    }
+    if (req.isNavigationRequest() && (u.origin !== base.origin || isExcluded(u.pathname, exclude))) {
+      await route.abort('blockedbyclient');
+      return;
+    }
+    await route.continue();
+  });
 
   const page = await context.newPage();
   page.setDefaultNavigationTimeout(NAV_TIMEOUT_MS);
@@ -107,7 +139,7 @@ async function crawlRole(ctx: Ctx, context: BrowserContext): Promise<RoleData> {
     if (u.origin !== base.origin) return;
     const ms = Date.now() - (started.get(req) ?? Date.now());
     pending.push(
-      res.body().then((b) => b.length, () => 0).then((bytes) => {
+      bodyLength(res).then((bytes) => {
         api.push({ method: req.method(), url: u.pathname + u.search, status: res.status(), ms, bytes });
       }),
     );
@@ -139,7 +171,7 @@ async function crawlRole(ctx: Ctx, context: BrowserContext): Promise<RoleData> {
   const clickButtons = async (url: string, p: Page) => {
     const count = Math.min(await p.locator('button:not([type=submit])').count(), MAX_BUTTONS_SCANNED);
     let clicks = 0;
-    for (let i = 0; i < count && clicks < MAX_BUTTON_CLICKS; i++) {
+    for (let i = 0; i < count && routes.length < maxPages && clicks < MAX_BUTTON_CLICKS; i++) {
       const probe = (await p.evaluate(buttonProbe(i))) as { clickable: boolean } | null;
       if (!probe?.clickable) continue;
       clicks++;
@@ -168,6 +200,7 @@ async function crawlRole(ctx: Ctx, context: BrowserContext): Promise<RoleData> {
     const route = landed.pathname + landed.search;
     const isNew = record(page.url());
     if (!isNew) continue; // over the cap, or already visited via a redirect
+    try {
     await collectForms(route, page);
     for (const href of (await page.evaluate(LINKS_SCRIPT)) as string[]) {
       let u: URL;
@@ -179,6 +212,9 @@ async function crawlRole(ctx: Ctx, context: BrowserContext): Promise<RoleData> {
       queue.push(u.origin + u.pathname + u.search);
     }
     await clickButtons(landed.href, page);
+    } catch (e) {
+      warnings.push(`page failed: ${route}: ${firstLine(e)}`);
+    }
   }
   await Promise.all(pending);
   await page.close();
@@ -203,7 +239,9 @@ export async function discover(ctx: Ctx, roles: string[], browser?: Browser): Pr
         continue;
       }
       try {
-        data.byRole[role] = await crawlRole(ctx, context);
+        data.byRole[role] = await crawlRole(ctx, context, data.warnings);
+      } catch (e) {
+        data.warnings.push(`role failed: ${role}: ${firstLine(e)}`);
       } finally {
         await context.close();
       }
@@ -211,7 +249,9 @@ export async function discover(ctx: Ctx, roles: string[], browser?: Browser): Pr
   } finally {
     if (own) await b.close();
   }
-  if (Object.values(data.byRole).some((r) => r.routes.length < MIN_ROUTES)) data.warnings.push('few routes found');
+  for (const [role, r] of Object.entries(data.byRole)) {
+    if (r.routes.length < MIN_ROUTES) data.warnings.push(`few routes found for ${role}`);
+  }
   return data;
 }
 

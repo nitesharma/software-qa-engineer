@@ -14,7 +14,7 @@ export function html(body: string, status = 200): Route {
 export const routes: Record<string, Route> = {
   'GET /': html(
     '<!doctype html><html lang="en"><head><title>Fixture</title></head><body><main><h1>Fixture app</h1><nav>' +
-    '<a href="/about">About</a> <a href="/products-list">Products</a> <a href="/logout">Log out</a> ' +
+    '<a href="/danger">Danger</a> <a href="/flaky">Flaky</a> <a href="/stream">Stream</a> <a href="/about">About</a> <a href="/products-list">Products</a> <a href="/logout">Log out</a> ' +
     '<a href="/external">External</a> <a href="/spa">SPA</a> <a href="/contact">Contact</a> <a href="/dashboard">Dashboard</a>' +
     '</nav></main><script>fetch("/api/ping")</script></body></html>',
   ),
@@ -23,6 +23,18 @@ export const routes: Record<string, Route> = {
 const page = (title: string, body: string) =>
   html(`<!doctype html><html lang="en"><head><title>${title}</title></head><body><main><h1>${title}</h1>${body}</main></body></html>`);
 
+/** Counts requests that reached mutation endpoints (discover must never cause any). */
+export const fixtureHits = { thing: 0 };
+routes['DELETE /api/thing'] = (_req, res) => { fixtureHits.thing++; res.writeHead(204); res.end(); };
+routes['GET /danger'] = page(
+  'Danger',
+  '<button id="a">Account</button><button id="b">Sync</button>' +
+    '<script>document.getElementById("a").onclick=()=>{location.href="/logout"};' +
+    'document.getElementById("b").onclick=()=>{fetch("/api/thing",{method:"DELETE"})};</script>',
+);
+routes['GET /flaky'] = page('Flaky', '<button>Noop</button><script>setTimeout(()=>location.replace("/about"),30)</script>');
+routes['GET /stream'] = page('Stream', '<script>fetch("/api/hang")</script>');
+routes['GET /api/hang'] = (_req, res) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.write('start'); };
 routes['GET /about'] = page('About', '<p>About us.</p>');
 routes['GET /api/ping'] = (_req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}'); };
 routes['GET /products-list'] = page(

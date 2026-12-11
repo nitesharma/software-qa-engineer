@@ -1,14 +1,19 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { describe, expect, it, inject } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { discover, readDiscover, run as runDiscover, type DiscoverData } from '../src/commands/discover.js';
 import { createRun } from '../src/lib/run.js';
-import { FIXTURE_PASSWORD } from './fixtures/server.js';
+import { FIXTURE_PASSWORD, fixtureHits, startFixtureServer } from './fixtures/server.js';
 import { makeProject, minimalConfig } from './helpers.js';
+
+// Own fixture server: /logout and other files' session resets would otherwise race with this crawl.
+let server: Awaited<ReturnType<typeof startFixtureServer>>;
+beforeAll(async () => { server = await startFixtureServer(); });
+afterAll(async () => { await server.close(); });
 
 const ENV = `QA_USER=u@example.com\nQA_PASS=${FIXTURE_PASSWORD}\n`;
 
-async function ctxWith(extra: Record<string, unknown> = {}, baseUrl = inject('fixtureUrl')) {
+async function ctxWith(extra: Record<string, unknown> = {}, baseUrl = server.url) {
   const dir = await makeProject(
     minimalConfig({
       baseUrl,
@@ -39,9 +44,9 @@ describe('discover', () => {
   });
 
   it('dedupes query variants and honours maxPages', async () => {
-    const d = await discoverAs('anonymous', { crawl: { maxPages: 10 } });
+    const d = await discoverAs('anonymous', { crawl: { maxPages: 15 } });
     expect(d.routes.filter((r) => r.startsWith('/products?')).length).toBe(1);
-    expect(d.routes.length).toBeLessThanOrEqual(10);
+    expect(d.routes.length).toBeLessThanOrEqual(15);
   });
 
   it('stops at a small maxPages', async () => {
@@ -69,10 +74,31 @@ describe('discover', () => {
     expect(api.find((a) => a.url.startsWith('/api/ping'))).toMatchObject({ method: 'GET', status: 200 });
   });
 
+  it('never fires mutations or navigates to excluded URLs from neutral buttons', async () => {
+    const ctx = await ctxWith();
+    const data = await discover(ctx, ['user']);
+    expect(data.byRole.user.routes).toContain('/danger');
+    expect(data.byRole.user.routes).toContain('/dashboard'); // /danger's "Account" button did not log the role out
+    expect(data.byRole.user.routes).not.toContain('/logout');
+    expect(fixtureHits.thing).toBe(0);
+    expect(data.byRole.user.api).toContainEqual({ method: 'DELETE', url: '/api/thing', status: 0, ms: 0, bytes: 0, blocked: true });
+  });
+
+  it('survives pages that redirect client-side mid-crawl', async () => {
+    const { routes } = await discoverAs('anonymous');
+    expect(routes).toContain('/contact');
+    expect(routes).toContain('/stream');
+  });
+
+  it('does not hang on never-ending responses', async () => {
+    const { api } = await discoverAs('anonymous');
+    expect(api.find((a) => a.url === '/api/hang')).toMatchObject({ status: 200, bytes: -1 });
+  });
+
   it('warns when few routes found', async () => {
-    const ctx = await ctxWith({}, `${inject('fixtureUrl')}/single`);
+    const ctx = await ctxWith({}, `${server.url}/single`);
     const r = await discover(ctx, ['anonymous']);
-    expect(r.warnings).toContain('few routes found');
+    expect(r.warnings).toContain('few routes found for anonymous');
   });
 
   it('warns on a failed session and continues with other roles', async () => {

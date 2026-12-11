@@ -13,7 +13,7 @@ export function html(body: string, status = 200): Route {
 /** Route table keyed by "METHOD /path". Later tasks add entries here (deliberate bugs, mock Mailpit, mock Supabase). */
 export const routes: Record<string, Route> = {
   'GET /': html(
-    '<!doctype html><html lang="en"><head><title>Fixture</title></head><body><main><h1>Fixture app</h1><nav>' +
+    '<!doctype html><html lang="en"><head><title>Fixture</title><style>nav a{display:inline-block;padding:4px 8px}</style></head><body><main><h1>Fixture app</h1><nav>' +
     '<a href="/danger">Danger</a> <a href="/flaky">Flaky</a> <a href="/stream">Stream</a> <a href="/about">About</a> <a href="/products-list">Products</a> <a href="/logout">Log out</a> ' +
     '<a href="/external">External</a> <a href="/spa">SPA</a> <a href="/contact">Contact</a> <a href="/dashboard">Dashboard</a>' +
     '</nav></main><script>fetch("/api/ping")</script></body></html>',
@@ -62,6 +62,13 @@ routes['GET /contact'] = page(
 
 routes['GET /low-contrast'] = html(
   '<!doctype html><html lang="en"><head><title>Low contrast</title></head><body style="background:#fff"><main><p style="color:#cbd5e1">Pale text on white</p></main></body></html>',
+);
+
+routes['GET /wide'] = page('Wide', '<div style="width:1200px;background:#eee">A fixed 1200px wide block</div>');
+routes['GET /tiny-buttons'] = page(
+  'Tiny buttons',
+  '<button type="button" style="width:16px;height:16px;padding:0;border:1px solid #000"></button> ' +
+    '<button type="button" style="width:16px;height:16px;padding:0;border:1px solid #000"></button>',
 );
 
 async function readBody(req: IncomingMessage): Promise<string> {

@@ -15,6 +15,7 @@ export type ParsedArgs = {
 /** Register a command by adding `name: () => import('./commands/name.js')`. Each module exports run(args). */
 export const commands: Record<string, () => Promise<{ run(args: ParsedArgs): Promise<void> }>> = {
   'new-run': () => import('./commands/new-run.js'),
+  a11y: () => import('./commands/a11y.js'),
   approve: () => import('./commands/approve.js'),
   'auth-detect': () => import('./commands/auth-detect.js'),
   'auth-flows': () => import('./commands/auth-flows.js'),

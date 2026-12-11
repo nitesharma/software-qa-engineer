@@ -51,14 +51,18 @@ export function testLabel(runId: string): string {
 
 const createdFile = (runDir: string) => join(runDir, 'created.jsonl');
 
+/** Appends one record, starting with a newline so a partial last line (crash mid-append) can't swallow it. Blank lines are skipped on read. */
+async function appendRecord(runDir: string, rec: object): Promise<void> {
+  await mkdir(runDir, { recursive: true });
+  await appendFile(createdFile(runDir), '\n' + JSON.stringify(rec) + '\n');
+}
+
 export async function recordCreated(ctx: Ctx, item: CreatedItem): Promise<void> {
-  await mkdir(ctx.runDir, { recursive: true });
-  await appendFile(createdFile(ctx.runDir), JSON.stringify(item) + '\n');
+  await appendRecord(ctx.runDir, item);
 }
 
 export async function markDeleted(runDir: string, locator: string): Promise<void> {
-  await mkdir(runDir, { recursive: true });
-  await appendFile(createdFile(runDir), JSON.stringify({ locator, deleted: true }) + '\n');
+  await appendRecord(runDir, { locator, deleted: true });
 }
 
 export async function listCreated(runDir: string): Promise<(CreatedItem & { deleted: boolean })[]> {

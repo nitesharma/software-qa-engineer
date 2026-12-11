@@ -1,10 +1,12 @@
 import { appendFile, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { can, listCreated, markDeleted, readApproval, recordCreated, testLabel, writeApproval } from '../src/lib/approval.js';
 import { openRun } from '../src/lib/run.js';
 import { localRun, makeProject, minimalConfig, runFor } from './helpers.js';
+
+afterEach(() => vi.restoreAllMocks());
 
 const cli = join(import.meta.dirname, '../src/cli.ts');
 const sh = (...a: string[]) => spawnSync('npx', ['tsx', cli, ...a], { encoding: 'utf8' });
@@ -100,5 +102,14 @@ test('listCreated skips and warns on a truncated line, keeping good items', asyn
   const items = await listCreated(ctx.runDir);
   expect(items.map((i) => i.locator)).toEqual(['/a', '/b']);
   expect(warn).toHaveBeenCalledTimes(1);
-  warn.mockRestore();
+});
+
+test('append after a partial last line with no trailing newline is not lost', async () => {
+  const ctx = await localRun();
+  await recordCreated(ctx, { kind: 'o', label: 'l', locator: '/a', via: 'ui' });
+  await appendFile(join(ctx.runDir, 'created.jsonl'), '{"kind":"o","lab');
+  await recordCreated(ctx, { kind: 'o', label: 'l', locator: '/b', via: 'ui' });
+  await markDeleted(ctx.runDir, '/b');
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  expect(await listCreated(ctx.runDir)).toMatchObject([{ locator: '/a', deleted: false }, { locator: '/b', deleted: true }]);
 });

@@ -15,6 +15,10 @@ export const routes: Record<string, Route> = {
   'GET /': html('<!doctype html><html lang="en"><head><title>Fixture</title></head><body><main><h1>Fixture app</h1></main></body></html>'),
 };
 
+routes['GET /low-contrast'] = html(
+  '<!doctype html><html lang="en"><head><title>Low contrast</title></head><body style="background:#fff"><main><p style="color:#cbd5e1">Pale text on white</p></main></body></html>',
+);
+
 async function readBody(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const c of req) chunks.push(c as Buffer);

@@ -96,6 +96,19 @@ routes['GET /reset'] = page(
   'Reset password',
   '<form method="post" action="/reset"><label for="re">Email</label><input id="re" name="email" type="text"><button type="submit">Send reset link</button></form>',
 );
+/** Pages with look-alike text that must not produce signals. */
+routes['GET /login-noisy'] = html(
+  '<!doctype html><html lang="en"><head><title>Noisy</title></head><body><main><h1>Welcome</h1>' +
+    '<button type="button">Reset filters</button><label for="pr">Preset</label><input id="pr" type="text">' +
+    '<label for="z">Zip code</label><input id="z" type="text" maxlength="5" inputmode="numeric">' +
+    '<label for="pc">Promo code</label><input id="pc" type="text" maxlength="6" inputmode="numeric"></main>' +
+    '<footer><a href="/about">Sign up for our newsletter</a></footer></body></html>',
+);
+routes['GET /signup-redirect'] = (_req, res) => { res.writeHead(302, { location: '/login' }); res.end(); };
+routes['GET /spa-login'] = html(
+  '<!doctype html><html lang="en"><head><title>SPA</title></head><body><div id="root"></div>' +
+    '<script>setTimeout(()=>{document.getElementById("root").innerHTML=\'<form><label for="x">Email</label><input id="x" type="text"><label for="y">Password</label><input id="y" type="password"></form>\'},300)</script></body></html>',
+);
 /** OTP-only login: no password field. */
 routes['GET /otp-login'] = page(
   'Verify',

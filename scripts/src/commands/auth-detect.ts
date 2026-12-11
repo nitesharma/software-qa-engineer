@@ -10,14 +10,15 @@ export type AuthDetectData = { modules: AuthModule[]; warnings: string[] };
 
 const NAV_TIMEOUT_MS = 15_000;
 const MAX_EVIDENCE_PER_SIGNAL = 3;
+const HYDRATE_TIMEOUT_MS = 5_000;
 const MODULE_NAMES = QaConfigSchema.shape.auth.shape.modules.element.shape.name.options as readonly AuthModuleName[];
 
 const AUTH_DEPS = [/^@clerk\//, /^@supabase\//, /^next-auth$/, /^firebase$/, /^@auth0\//];
 
 /** Text signals matched against links, buttons, labels and headings. */
 const TEXT_SIGNALS: { module: AuthModuleName; re: RegExp }[] = [
-  { module: 'reset-password', re: /forgot|reset/i },
-  { module: 'signup', re: /sign ?up|create account|register/i },
+  { module: 'reset-password', re: /\b(forgot|reset)\b.{0,20}\b(password|passcode|pin)\b/i },
+  { module: 'signup', re: /\b(sign ?up|register|create (an )?account)\b/i },
   { module: 'social', re: /(continue|sign in) with (google|github|apple|facebook|microsoft)/i },
   { module: 'remember-me', re: /remember me|keep me signed in/i },
   { module: 'magic-link', re: /magic link|email me a link/i },
@@ -30,7 +31,7 @@ const PAGE_SCRIPT = `(() => {
   const clean = (t) => (t || '').replace(/\\s+/g, ' ').trim();
   const texts = [];
   const add = (kind, sel) => document.querySelectorAll(sel).forEach((el) => {
-    if (!visible(el)) return;
+    if (!visible(el) || el.closest('footer, nav, header')) return;
     const t = clean(el.tagName === 'INPUT' ? el.value : el.textContent);
     if (t && t.length <= 120) texts.push({ kind, text: t });
   });
@@ -42,12 +43,13 @@ const PAGE_SCRIPT = `(() => {
   const hasPassword = inputs.some((i) => i.type === 'password');
   const labelOf = (i) => (i.labels && i.labels[0] ? i.labels[0].textContent : '') + ' ' + (i.getAttribute('aria-label') || '') + ' ' + (i.placeholder || '') + ' ' + (i.name || '');
   const codeInput = inputs.some((i) => {
+    if (i.type === 'password') return false;
     if ((i.getAttribute('autocomplete') || '').toLowerCase() === 'one-time-code') return true;
     const max = parseInt(i.getAttribute('maxlength') || '0', 10);
-    const numeric = i.inputMode === 'numeric' || /\\d/.test(i.getAttribute('pattern') || '') || i.type === 'number';
-    return max >= 4 && max <= 8 && (numeric || /code|otp/i.test(labelOf(i)));
+    const numeric = i.getAttribute('inputmode') === 'numeric' || /^(\\[0-9\\]|\\\\d)/.test(i.getAttribute('pattern') || '');
+    return max >= 4 && max <= 8 && numeric && /\\b(otp|one[- ]time|verification|security|sms) ?code\\b/i.test(labelOf(i));
   });
-  const oneTimeAttr = inputs.some((i) => (i.getAttribute('autocomplete') || '').toLowerCase() === 'one-time-code');
+  const oneTimeAttr = inputs.some((i) => i.type !== 'password' && (i.getAttribute('autocomplete') || '').toLowerCase() === 'one-time-code');
   return { hasPassword, codeInput, oneTimeAttr, hasEmailOrPassword: inputs.some((i) => i.type === 'password' || i.type === 'email' || /email/i.test(labelOf(i))), texts };
 })()`;
 
@@ -90,7 +92,8 @@ function tomlSections(text: string): Map<string, Map<string, string>> {
   let cur: Map<string, string> | undefined;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.replace(/#.*$/, '').trim();
-    const sec = /^\[([^\]]+)\]$/.exec(line);
+    if (/^\[\[.*\]\]$/.test(line)) { cur = undefined; continue; }
+    const sec = /^\[([^\[\]]+)\]$/.exec(line);
     if (sec) { cur = out.get(sec[1].trim()) ?? new Map(); out.set(sec[1].trim(), cur); continue; }
     const kv = /^([A-Za-z0-9_]+)\s*=\s*(.+)$/.exec(line);
     if (kv && cur) cur.set(kv[1], kv[2].trim());
@@ -101,10 +104,14 @@ function tomlSections(text: string): Map<string, Map<string, string>> {
 async function supabaseEvidence(projectDir: string, ev: Evidence): Promise<void> {
   const text = await readText(join(projectDir, 'supabase', 'config.toml'));
   if (!text) return;
-  for (const [section, kv] of tomlSections(text)) {
+  const sections = tomlSections(text);
+  const globalSignupOff = sections.get('auth')?.get('enable_signup') === 'false';
+  for (const [section, kv] of sections) {
     if (section === 'auth.email' && kv.get('enable_signup') === 'true') {
+      if (globalSignupOff) continue;
       addEvidence(ev, 'signup', 'supabase/config.toml: [auth.email] enable_signup = true');
     } else if (section === 'auth.sms' && kv.get('enable_signup') === 'true') {
+      if (globalSignupOff) continue;
       addEvidence(ev, 'otp', 'supabase/config.toml: [auth.sms] enable_signup = true');
     } else if (/^auth\.external\.[A-Za-z0-9_-]+$/.test(section) && kv.get('enabled') === 'true') {
       addEvidence(ev, 'social', `supabase/config.toml: [${section}] enabled = true`);
@@ -134,7 +141,16 @@ async function uiEvidence(ctx: Ctx, ev: Evidence, warnings: string[]): Promise<v
             warnings.push(`${path}: unreachable (HTTP ${status})`);
             continue;
           }
+          const wanted = new URL(path, ctx.config.baseUrl).pathname.replace(/\/+$/, '') || '/';
+          const landed = new URL(page.url()).pathname.replace(/\/+$/, '') || '/';
+          if (landed !== wanted) {
+            warnings.push(`${kind} page redirected to ${landed}`);
+            continue;
+          }
+          // Hydrating SPAs render their forms late; wait on a selector, never a fixed sleep.
+          await page.waitForSelector('input, form, button', { timeout: HYDRATE_TIMEOUT_MS }).catch(() => undefined);
           const s = (await page.evaluate(PAGE_SCRIPT)) as PageSignals;
+          const before = [...ev.values()].reduce((n, l) => n + l.length, 0);
           // A password field only proves password login on the login page (signup/reset forms have one too).
           if (kind === 'login' && s.hasPassword) addEvidence(ev, 'email-password', `${path}: input[type=password]`);
           if (s.oneTimeAttr) addEvidence(ev, 'otp', `${path}: input[autocomplete=one-time-code]`);
@@ -144,6 +160,9 @@ async function uiEvidence(ctx: Ctx, ev: Evidence, warnings: string[]): Promise<v
           for (const sig of TEXT_SIGNALS) {
             const hits = s.texts.filter((t) => sig.re.test(t.text));
             for (const h of hits.slice(0, MAX_EVIDENCE_PER_SIGNAL)) addEvidence(ev, sig.module, `${path}: ${h.kind} '${h.text}'`);
+          }
+          if ([...ev.values()].reduce((n, l) => n + l.length, 0) === before) {
+            warnings.push(`no auth signals found on ${kind} page ${path}`);
           }
         } finally {
           await page.close();
@@ -160,8 +179,12 @@ async function uiEvidence(ctx: Ctx, ev: Evidence, warnings: string[]): Promise<v
 export async function detectAuth(ctx: Ctx): Promise<AuthDetectData> {
   const ev: Evidence = new Map();
   const warnings: string[] = [];
-  await supabaseEvidence(ctx.projectDir, ev);
   await uiEvidence(ctx, ev, warnings);
+  const uiSeen = new Set(ev.keys());
+  await supabaseEvidence(ctx.projectDir, ev);
+  for (const [name, list] of ev) {
+    if (!uiSeen.has(name)) list[0] = `${list[0]} (code only, not seen in UI)`;
+  }
   const deps = await packageEvidence(ctx.projectDir);
   const modules: AuthModule[] = [...ev.entries()].map(([name, evidence]) => ({
     name,
@@ -182,6 +205,7 @@ async function latestDetected(runDir: string): Promise<AuthModule[]> {
 
 async function confirm(args: ParsedArgs, list: string): Promise<void> {
   const requested = [...new Set(list.split(',').map((n) => n.trim()).filter(Boolean))];
+  if (!requested.length) throw new UsageError('no modules given');
   const unknown = requested.filter((n) => !(MODULE_NAMES as readonly string[]).includes(n));
   if (unknown.length) {
     throw new UsageError(`Unknown auth module(s): ${unknown.join(', ')}. Valid: ${MODULE_NAMES.join(', ')}`);

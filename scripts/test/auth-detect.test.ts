@@ -45,9 +45,9 @@ describe('auth-detect', () => {
     const d = await detectAuth(await createRun(dir));
     expect(names(d)).toEqual(['otp', 'signup', 'social']);
     const social = d.modules.find((m) => m.name === 'social')!;
-    expect(social.evidence).toContain('supabase/config.toml: [auth.external.google] enabled = true');
+    expect(social.evidence[0]).toBe('supabase/config.toml: [auth.external.google] enabled = true (code only, not seen in UI)');
     expect(social.evidence.join()).not.toContain('github');
-    expect(d.modules.find((m) => m.name === 'signup')!.evidence).toContain('supabase/config.toml: [auth.email] enable_signup = true');
+    expect(d.modules.find((m) => m.name === 'signup')!.evidence[0]).toContain('supabase/config.toml: [auth.email] enable_signup = true');
   });
 
   it('warns instead of failing when a configured page is unreachable', async () => {
@@ -68,7 +68,40 @@ describe('auth-detect', () => {
     expect(res.data.modules.map((m: { name: string }) => m.name)).toEqual(['otp']);
   });
 
+  const withPages = async (pages: Record<string, string>, files: Record<string, string> = {}) =>
+    detectAuth(await createRun(await makeProject(minimalConfig({ baseUrl: server.url, auth: { pages, modules: [] } }), files)));
+
+  it('ignores look-alike text, footer links and non-OTP code fields', async () => {
+    const d = await withPages({ login: '/login-noisy' });
+    expect(names(d)).toEqual([]);
+    expect(d.warnings.join()).toContain('no auth signals found on login page /login-noisy');
+  });
+
+  it('skips a page that redirects elsewhere and warns', async () => {
+    const d = await withPages({ signup: '/signup-redirect' });
+    expect(names(d)).not.toContain('signup');
+    expect(d.modules.find((m) => m.name === 'signup')?.evidence.join() ?? '').not.toContain('sign-up form');
+    expect(d.warnings).toContain('signup page redirected to /login');
+  });
+
+  it('waits for a hydrating SPA to render its form', async () => {
+    const d = await withPages({ login: '/spa-login' });
+    expect(names(d)).toEqual(['email-password']);
+  });
+
+  it('honours a global enable_signup = false and ignores array-of-tables headers', async () => {
+    const d = await withPages({}, {
+      'supabase/config.toml': '[auth]\nenable_signup = false\n\n[auth.email]\nenable_signup = true\n\n[auth.external.apple]\nenabled = false\n\n[[x]]\nenabled = true\n',
+    });
+    expect(names(d)).toEqual([]);
+  });
+
   describe('--confirm', () => {
+    it('exits 2 on an empty list', async () => {
+      const dir = await makeProject(minimalConfig({ baseUrl: server.url }));
+      expect(await main(['auth-detect', '--project', dir, '--confirm', ''])).toBe(2);
+    });
+
     it('writes confirmed modules to config, keeping detected evidence and other fields', async () => {
       const dir = await makeProject(minimalConfig({ baseUrl: server.url, auth: { pages: { login: '/otp-login' }, mailpitUrl: 'http://m', modules: [] } }));
       const ctx = await createRun(dir);

@@ -1,6 +1,6 @@
 import { UsageError, type ParsedArgs } from '../cli.js';
 import { installReadOnlyGuard, launchBrowser, sessionFor, SessionError } from '../lib/browser.js';
-import { Findings, loginLike, screenshot } from '../lib/auth-checks.js';
+import { FORBIDDEN, Findings, loginLike, screenshot } from '../lib/auth-checks.js';
 import { openRun, type Ctx } from '../lib/run.js';
 import { runScan } from '../lib/result.js';
 import { readDiscover } from './discover.js';
@@ -11,7 +11,6 @@ export type AuthMatrixData = { matrix: MatrixRow[]; warnings: string[] };
 
 const ANONYMOUS = 'anonymous';
 const NAV_TIMEOUT_MS = 15_000;
-const FORBIDDEN = /403|forbidden|unauthori[sz]ed|access denied|not allowed/i;
 
 const escapeRe = (c: string) => c.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
 

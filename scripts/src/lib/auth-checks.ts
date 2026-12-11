@@ -14,6 +14,9 @@ export type PageInfo = {
   toggle: { name: string; tabbable: boolean } | null;
 };
 
+/** Path or title of a page that says access is refused. */
+export const FORBIDDEN = /403|forbidden|unauthori[sz]ed|access denied|not allowed/i;
+
 const LOGIN_LIKE = /login|signin|sign-in/i;
 /** True when `pathname` is the configured login page or looks like one. */
 export function loginLike(pathname: string, loginPath?: string): boolean {
@@ -223,7 +226,10 @@ export async function isLoggedIn(page: Page, ctx: Ctx, home?: string): Promise<b
   if (!home) return clean(page);
   const p = await page.context().newPage();
   try {
-    await p.goto(new URL(home, ctx.config.baseUrl).href);
+    const res = await p.goto(new URL(home, ctx.config.baseUrl).href);
+    if (!res || res.status() >= 400) return false; // 401/403 without a redirect
+    await settle(p); // an SPA guard may redirect on the client after load
+    if (FORBIDDEN.test(`${new URL(p.url()).pathname} ${await p.title()}`)) return false;
     return await clean(p);
   } catch {
     return false;
@@ -295,4 +301,9 @@ export async function fillRequired(page: Page, runId: string): Promise<void> {
 export async function validationMessages(page: Page): Promise<string> {
   const native = await page.evaluate(`Array.from(document.querySelectorAll('input:invalid, select:invalid, textarea:invalid')).map((e) => e.validationMessage).filter(Boolean).join('; ')`) as string;
   return `${await visibleError(page)} ${native}`.replace(/\s+/g, ' ').trim();
+}
+
+/** Strips query strings and fragments from URLs in an error message so tokens never reach results. */
+export function redactUrls(msg: string): string {
+  return msg.replace(/(https?:\/\/\S*?)[?#]\S*/g, '$1?<redacted>');
 }

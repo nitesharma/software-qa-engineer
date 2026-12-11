@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { run as runAuthFlows } from '../src/commands/auth-flows.js';
 import { writeApproval } from '../src/lib/approval.js';
+import { isLoggedIn, redactUrls } from '../src/lib/auth-checks.js';
+import { launchBrowser } from '../src/lib/browser.js';
 import { extractFirstLink, latestMessageTo } from '../src/lib/mailpit.js';
 import type { ScanResult } from '../src/lib/result.js';
 import { createRun } from '../src/lib/run.js';
@@ -24,12 +26,15 @@ async function runFlows(opts: {
   pages?: Record<string, string>;
   modules: ReturnType<typeof mod>[];
   mailpit?: boolean;
-  approve?: Partial<Record<'create' | 'edit', boolean>>;
+  approve?: Partial<Record<'create' | 'edit' | 'security', boolean>>;
+  home?: string;
+  environment?: string;
 }) {
   const dir = await makeProject(
     minimalConfig({
       baseUrl: server.url,
-      roles: [ROLE],
+      roles: [{ ...ROLE, home: opts.home ?? ROLE.home }],
+      ...(opts.environment ? { environment: opts.environment } : {}),
       auth: { pages: opts.pages ?? {}, modules: opts.modules, ...(opts.mailpit ? { mailpitUrl: `${server.url}/mailpit` } : {}) },
     }),
     { '.qa/.env': ENV },
@@ -176,6 +181,59 @@ describe('reset password judgement', () => {
     const { result } = await flow('/reset-reuse');
     expect(result.findings.find((f) => f.title.includes('link can be used a second time'))).toMatchObject({ severity: 'P1', verified: true });
     expect(result.findings.some((f) => f.severity === 'P0')).toBe(false);
+  });
+});
+
+describe('private-page probes', () => {
+  it('isLoggedIn is false for a client-side redirect and for a 401 without a session', async () => {
+    const dir = await makeProject(minimalConfig({ baseUrl: server.url, auth: { pages: { login: '/login' }, modules: [] } }));
+    const ctx = await createRun(dir);
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      await page.goto(`${server.url}/login`);
+      expect(await isLoggedIn(page, ctx, '/spa-private')).toBe(false);
+      expect(await isLoggedIn(page, ctx, '/private-401')).toBe(false);
+      await context.close();
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it.each(['/spa-private', '/private-401'])('does not raise the old-password P0 when the private page is %s', async (home) => {
+    const { result } = await runFlows({
+      pages: { signup: '/signup-good', reset: '/reset', login: '/login' }, modules: [mod('signup'), mod('reset-password')],
+      mailpit: true, approve: { create: true, edit: true }, home,
+    });
+    expect(result.findings.some((f) => f.title.includes('old password still works'))).toBe(false);
+  });
+});
+
+describe('unconfirmed accounts and safety', () => {
+  const created = async (ctx: { runDir: string }) => (await readFile(join(ctx.runDir, 'created.jsonl'), 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+
+  it('records a submitted-but-unconfirmed signup for cleanup without claiming it in findings', async () => {
+    const { ctx, result } = await runFlows({ pages: { signup: '/signup-lax' }, modules: [mod('signup')], approve: { create: true, edit: false } });
+    const recs = await created(ctx);
+    expect(recs).toContainEqual(expect.objectContaining({ kind: 'account (unconfirmed)', locator: `qa-test-${ctx.runId}@example.test` }));
+    expect(recs).toContainEqual(expect.objectContaining({ kind: 'account (unconfirmed)', locator: `qa-test-${ctx.runId}-mismatch@example.test` }));
+    const mismatch = result.findings.find((f) => f.title.includes('mismatched confirm password'));
+    expect(mismatch?.verified).toBe(false);
+    expect(mismatch?.actual).not.toMatch(/account exists/);
+  });
+
+  it('strips query strings and fragments from URLs in error notes', () => {
+    const out = redactUrls('page.goto: net::ERR_X at http://127.0.0.1:1/reset/confirm?token=SECRET123&a=1 failed; see https://x.test/p#frag9');
+    expect(out).not.toContain('SECRET123');
+    expect(out).not.toContain('frag9');
+    expect(out).toContain('http://127.0.0.1:1/reset/confirm?<redacted>');
+    expect(redactUrls('plain message? yes')).toBe('plain message? yes');
+  });
+
+  it('skips the error-message probe on production without security approval', async () => {
+    const { data } = await runFlows({ pages: { login: '/login' }, modules: [mod('email-password')], environment: 'production' });
+    expect(data.skipped).toContainEqual({ module: 'email-password', reason: 'not approved: security' });
   });
 });
 

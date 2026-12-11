@@ -272,6 +272,30 @@ routes['GET /signup-nobutton'] = page(
   '<form><label for="nb">Email</label><input id="nb" type="email" autocomplete="email"><label for="np1">Password</label><input id="np1" type="password" autocomplete="new-password"><label for="np2">Confirm password</label><input id="np2" type="password" autocomplete="new-password"></form>',
 );
 
+/** Private-page patterns that are not a plain redirect when there is no session. */
+routes['GET /spa-private'] = (req, res) => {
+  const body = sessionOf(req)
+    ? '<h1>Private</h1>'
+    : '<h1>Loading</h1><script>setTimeout(()=>location.replace("/login"),200)</script>';
+  res.setHeader('cache-control', 'no-store');
+  page('Private', body)(req, res);
+};
+routes['GET /private-401'] = (req, res) => {
+  if (!sessionOf(req)) {
+    res.writeHead(401, { 'content-type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><html lang="en"><head><title>Sign in required</title></head><body><main><p>Please sign in.</p></main></body></html>');
+    return;
+  }
+  page('Private', '<h1>Private</h1>')(req, res);
+};
+/** Accepts any signup, even with mismatched passwords. */
+routes['GET /signup-lax'] = signupForm('/signup-lax');
+routes['POST /signup-lax'] = async (req, res) => {
+  const f = new URLSearchParams(await readBody(req));
+  fixtureState.users.set((f.get('email') ?? '').toLowerCase(), f.get('password') ?? '');
+  redirect(res, '/welcome');
+};
+
 routes['GET /admin'] = (req, res) => {
   if (!sessionOf(req)) return redirect(res, '/login', 302);
   page('Admin', '<p>Admin console.</p>')(req, res);

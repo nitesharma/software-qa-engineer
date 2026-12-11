@@ -2,7 +2,7 @@ import type { Browser, BrowserContext, Locator, Page } from 'playwright';
 import { UsageError, type ParsedArgs } from '../cli.js';
 import { can, readApproval, recordCreated, testLabel, type Approval } from '../lib/approval.js';
 import {
-  Findings, attemptLogin, fillRequired, generatePassword, hasCaptcha, isLoggedIn, loginLike, passwordField, passwordFields, screenshot, settle,
+  Findings, attemptLogin, fillRequired, generatePassword, hasCaptcha, isLoggedIn, loginLike, redactUrls, passwordField, passwordFields, screenshot, settle,
   structuralChecks, submitButton, userField, validationMessages, visibleError, type PageKind,
 } from '../lib/auth-checks.js';
 import { installReadOnlyGuard, launchBrowser } from '../lib/browser.js';
@@ -76,7 +76,7 @@ class Runner {
       await fn();
       this.data.tested.push(module);
     } catch (e) {
-      const line = (e instanceof Error ? e.message : String(e)).split('\n')[0].slice(0, 200);
+      const line = redactUrls((e instanceof Error ? e.message : String(e)).split('\n')[0]).slice(0, 200);
       this.data.manual.push(`${module} could not be checked: ${line}`);
     }
   }
@@ -121,7 +121,7 @@ class Runner {
     if (this.ctx.env === 'production') {
       const g = can(this.ctx, this.approval, 'security');
       if (!g.ok) {
-        this.data.skipped.push({ module: 'email-password', reason: `error-message probe: ${g.reason}` });
+        this.data.skipped.push({ module: 'email-password', reason: g.reason });
         return null;
       }
     }
@@ -254,6 +254,7 @@ class Runner {
       }
       const moved = new URL(page.url()).pathname !== before;
       if (!hard && !loginPath && moved) {
+        await recordCreated(this.ctx, { kind: 'account (unconfirmed)', label: email, locator: email, via: 'ui' }); // over-list for cleanup
         this.data.manual.push('signup: the form was submitted but the account could not be confirmed (set auth.pages.login); verify by hand');
         return;
       }
@@ -295,7 +296,7 @@ class Runner {
       await fillRequired(page, this.ctx.runId);
       await (await userField(page)).fill(email);
       const first = generatePassword();
-      const pws = page.locator('input[type=password]');
+      const pws = passwordFields(page).filter({ visible: true });
       await pws.nth(0).fill(first);
       await pws.nth(1).fill(generatePassword());
       await submitButton(page).click();
@@ -303,7 +304,7 @@ class Runner {
       const blocked = new URL(page.url()).pathname === before && (await page.locator('input[type=password]:visible').count()) >= 2;
       if (blocked) return;
       const exists = this.pages.login ? await this.loginWorks(email, first) : false;
-      if (exists) await recordCreated(this.ctx, { kind: 'user', label: email, locator: email, via: 'ui' });
+      await recordCreated(this.ctx, { kind: exists ? 'user' : 'account (unconfirmed)', label: email, locator: email, via: 'ui' });
       const shot = await screenshot(this.ctx, page, 'auth-signup-mismatch');
       this.out.add({
         title: 'Signup: mismatched confirm password is not blocked', severity: 'P1', route: signupPath, verified: exists,

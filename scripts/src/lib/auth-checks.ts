@@ -91,6 +91,7 @@ export type Draft = {
   suggestedFix?: string;
   screenshots?: string[];
   tags?: string[];
+  verified?: boolean;
 };
 
 /** Collects findings with sequential ids; every one is verified because it was reproduced in a browser. */
@@ -103,7 +104,7 @@ export class Findings {
       title: d.title,
       severity: d.severity,
       category: d.category ?? this.defaultCategory,
-      verified: true,
+      verified: d.verified ?? true,
       ...(d.route ? { route: d.route } : {}),
       steps: d.steps,
       expected: d.expected,
@@ -175,7 +176,14 @@ export async function structuralChecks(ctx: Ctx, page: Page, kind: PageKind, out
 
 // --- shared page helpers -------------------------------------------------------------------------------------
 
-export const userField = (page: Page): Locator => page.locator('input[type=email], input[type=text], input:not([type])').first();
+/** The account field: an email input or username-autocomplete input if there is one, else the first text input. */
+export async function userField(page: Page): Promise<Locator> {
+  for (const sel of ['input[type=email]', 'input[autocomplete~=username], input[autocomplete~=email]']) {
+    const l = page.locator(sel);
+    if (await l.count()) return l.first();
+  }
+  return page.locator('input[type=text], input:not([type])').first();
+}
 export const passwordField = (page: Page): Locator => page.locator('[data-qa-pw="0"], input[type=password]').first();
 
 /** Every password field, including ones a show/hide toggle has switched to type=text. */
@@ -194,7 +202,7 @@ export async function settle(page: Page): Promise<void> {
 
 /** Fills the account and password fields the way a test (not a password manager) would, then submits. */
 export async function attemptLogin(page: Page, email: string, password: string, remember?: boolean): Promise<void> {
-  await userField(page).fill(email);
+  await (await userField(page)).fill(email);
   await passwordField(page).fill(password);
   if (remember !== undefined) {
     const box = page.getByLabel(/remember me|keep me (signed|logged) in/i);
@@ -235,4 +243,44 @@ export function generatePassword(): string {
     [chars[i], chars[j]] = [chars[j], chars[i]];
   }
   return chars.join('');
+}
+
+const CAPTCHA_SCRIPT = `!!document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com/turnstile"], script[src*="recaptcha"], script[src*="hcaptcha"], script[src*="challenges.cloudflare.com/turnstile"], [class*="captcha" i], [id*="captcha" i]')`;
+
+/** True when the page carries a CAPTCHA (reCAPTCHA, hCaptcha, Turnstile or a captcha-named element). */
+export async function hasCaptcha(page: Page): Promise<boolean> {
+  return (await page.evaluate(CAPTCHA_SCRIPT)) as boolean;
+}
+
+/** Fills every visible required / aria-required field (except email and password, which callers fill) with a valid dummy value. */
+export async function fillRequired(page: Page, runId: string): Promise<void> {
+  const els = page.locator('input[required], select[required], textarea[required], [aria-required="true"]');
+  const n = await els.count();
+  for (let i = 0; i < n; i++) {
+    const el = els.nth(i);
+    if (!(await el.isVisible())) continue;
+    const info = await el.evaluate((e) => ({
+      tag: e.tagName.toLowerCase(), type: ((e as HTMLInputElement).type || '').toLowerCase(),
+      name: (e as HTMLInputElement).name || '', value: (e as HTMLInputElement).value || '',
+    }));
+    if (['email', 'password', 'hidden', 'file', 'submit', 'button'].includes(info.type)) continue;
+    if (info.tag === 'select') {
+      const v = await el.evaluate((e) => Array.from((e as HTMLSelectElement).options).find((o) => o.value && !o.disabled)?.value ?? '');
+      if (v) await el.selectOption(v);
+    } else if (info.type === 'checkbox') {
+      await el.setChecked(true);
+    } else if (info.type === 'radio') {
+      const group = info.name ? page.locator(`input[type=radio][name="${info.name.replace(/"/g, '\\"')}"]`).first() : el;
+      await group.check();
+    } else if (!info.value) {
+      const values: Record<string, string> = { tel: '5555550123', number: '1', date: '2000-01-01', url: 'https://example.test' };
+      await el.fill(values[info.type] ?? `qa-test-${runId}`);
+    }
+  }
+}
+
+/** Messages a failed submit left behind: visible alerts plus native validation text of invalid fields. */
+export async function validationMessages(page: Page): Promise<string> {
+  const native = await page.evaluate(`Array.from(document.querySelectorAll('input:invalid, select:invalid, textarea:invalid')).map((e) => e.validationMessage).filter(Boolean).join('; ')`) as string;
+  return `${await visibleError(page)} ${native}`.replace(/\s+/g, ' ').trim();
 }

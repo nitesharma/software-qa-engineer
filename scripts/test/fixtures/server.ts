@@ -129,6 +129,35 @@ routes['POST /signup-good'] = async (req, res) => {
   fixtureState.users.set(email, form.get('password')!);
   redirect(res, '/welcome');
 };
+const signupForm = (action: string, extra = '', msg = '') =>
+  page(
+    'Sign up',
+    `<form method="post" action="${action}">${extra}` +
+      '<label for="xe">Email</label><input id="xe" name="email" type="email" autocomplete="email" required>' +
+      '<label for="xp">Password</label><input id="xp" name="password" type="password" autocomplete="new-password" required>' +
+      '<label for="xc">Confirm password</label><input id="xc" name="confirm" type="password" autocomplete="new-password" required>' +
+      `${msg ? `<p role="alert">${msg}</p>` : ''}<button type="submit">Create account</button></form>`,
+  );
+const createFrom = (path: string, need: string[] = []): Route => async (req, res) => {
+  const form = new URLSearchParams(await readBody(req));
+  const email = (form.get('email') ?? '').toLowerCase();
+  if (!email || form.get('password') !== form.get('confirm') || need.some((k) => !form.get(k))) { res.statusCode = 400; return signupForm(path, '', 'Missing required fields')(req, res); }
+  fixtureState.users.set(email, form.get('password') ?? '');
+  redirect(res, '/welcome');
+};
+/** Extra required fields: name, phone, terms. */
+routes['GET /signup-extra'] = signupForm(
+  '/signup-extra',
+  '<label for="xn">Full name</label><input id="xn" name="name" type="text" required>' +
+    '<label for="xt">Phone</label><input id="xt" name="phone" type="tel" required>' +
+    '<label for="xa"><input id="xa" name="terms" type="checkbox" required> I accept the terms</label>',
+);
+routes['POST /signup-extra'] = createFrom('/signup-extra', ['name', 'phone', 'terms']);
+routes['GET /signup-captcha'] = signupForm('/signup-captcha', '<div class="g-recaptcha"></div>');
+routes['POST /signup-captcha'] = createFrom('/signup-captcha');
+/** Rejects every submission with a validation message. */
+routes['GET /signup-reject'] = signupForm('/signup-reject');
+routes['POST /signup-reject'] = (req, res) => signupForm('/signup-reject', '', 'Registration is closed')(req, res);
 routes['GET /welcome'] = page('Welcome', '<p>Account created.</p>');
 
 routes['GET /reset'] = page(

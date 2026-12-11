@@ -2,8 +2,8 @@ import type { Browser, BrowserContext, Locator, Page } from 'playwright';
 import { UsageError, type ParsedArgs } from '../cli.js';
 import { can, readApproval, recordCreated, testLabel, type Approval } from '../lib/approval.js';
 import {
-  Findings, attemptLogin, generatePassword, leftLogin, loginLike, passwordField, passwordFields, screenshot, settle,
-  structuralChecks, submitButton, userField, visibleError, type PageKind,
+  Findings, attemptLogin, fillRequired, generatePassword, hasCaptcha, leftLogin, loginLike, passwordField, passwordFields, screenshot, settle,
+  structuralChecks, submitButton, userField, validationMessages, visibleError, type PageKind,
 } from '../lib/auth-checks.js';
 import { launchBrowser } from '../lib/browser.js';
 import type { AuthModuleName } from '../lib/config.js';
@@ -147,7 +147,7 @@ class Runner {
     const creds = this.creds!;
     await this.withPage(async (page) => {
       await page.goto(loginUrl);
-      await autofill(userField(page), creds.email);
+      await autofill(await userField(page), creds.email);
       await autofill(passwordField(page), creds.password);
       await submitButton(page).click();
       await settle(page);
@@ -169,38 +169,71 @@ class Runner {
   private async signupChecks(): Promise<void> {
     const signupPath = this.pages.signup!;
     const signupUrl = this.url(signupPath);
-    const info = await this.withPage(async (page) => {
+    const seen = await this.withPage(async (page) => {
       await page.goto(signupUrl);
-      return structuralChecks(this.ctx, page, 'signup', this.out);
+      return { info: await structuralChecks(this.ctx, page, 'signup', this.out), captcha: await hasCaptcha(page) };
     });
     if (!this.gate('signup', 'create')) return;
+    if (seen.captcha) {
+      this.data.manual.push('signup has a CAPTCHA; complete it manually');
+      return;
+    }
     const label = testLabel(this.ctx.runId);
-    if (info && info.info.fields.length >= 2) await this.mismatchCheck(signupPath, signupUrl, `${label}-mismatch@example.test`);
+    if (seen.info && seen.info.info.fields.length >= 2) await this.mismatchCheck(signupPath, signupUrl, `${label}-mismatch@example.test`);
     const email = `${label}@example.test`;
     const password = generatePassword();
+    const since = Date.now();
     await this.withPage(async (page) => {
+      let serverError: number | null = null;
+      let pageError: string | null = null;
+      page.on('response', (r) => { if (r.status() >= 500 && r.request().method() !== 'GET') serverError = r.status(); });
+      page.on('pageerror', (e) => { pageError = e.message.split('\n')[0]; });
       await page.goto(signupUrl);
       const before = new URL(page.url()).pathname;
-      await userField(page).fill(email);
+      await fillRequired(page, this.ctx.runId);
+      await (await userField(page)).fill(email);
       const pws = passwordFields(page);
       for (let i = 0; i < (await pws.count()); i++) await pws.nth(i).fill(password);
       await submitButton(page).click();
       await settle(page);
-      const ok = new URL(page.url()).pathname !== before || !(await page.locator('input[type=password]:visible').count());
-      const err = await visibleError(page, [email]);
-      if (ok) {
+      const body = await page.locator('body').innerText();
+      const pending = /check your (e-?mail|inbox)|verify your|confirmation (e-?mail|link)/i.test(body);
+      const moved = new URL(page.url()).pathname !== before || !(await page.locator('input[type=password]:visible').count());
+      if ((moved || pending) && serverError === null && pageError === null) {
         await recordCreated(this.ctx, { kind: 'user', label: email, locator: email, via: 'ui' });
-        this.account = { email, password };
+        if (!pending) { this.account = { email, password }; return; }
+        await this.verifyByMail(email, password, since);
         return;
       }
+      const msgs = await validationMessages(page);
       const shot = await screenshot(this.ctx, page, 'auth-signup-failed');
+      const hard = serverError !== null || pageError !== null;
       this.out.add({
-        title: 'Signup: a valid signup did not complete', severity: 'P1', route: signupPath,
-        steps: [`Open ${signupPath}`, `Fill ${email} and a strong password (confirm too)`, 'Submit'],
-        expected: 'The account is created and the page moves on', actual: `The form stayed on the page: "${err.slice(0, 160)}"`,
+        title: hard ? 'Signup: the server or page failed on submit' : 'Signup: signup did not complete (unverified, needs a check)',
+        severity: 'P1', route: signupPath, verified: hard,
+        steps: [`Open ${signupPath}`, `Fill the required fields, ${email} and a strong password (confirm too)`, 'Submit'],
+        expected: 'The account is created (or a verification email is sent) and the page moves on',
+        actual: hard ? `${serverError !== null ? `HTTP ${serverError} on submit` : `Uncaught page error: ${pageError}`}` : `The form stayed on the page. Messages: "${msgs.slice(0, 200)}"`,
         screenshots: [shot],
       });
     });
+  }
+
+  /** Signup said "check your email": follow the verification link via the mail catcher, or leave it to a human. */
+  private async verifyByMail(email: string, password: string, since: number): Promise<void> {
+    const mailpit = this.ctx.config.auth.mailpitUrl;
+    if (!mailpit) {
+      this.data.manual.push('signup: the app asked to verify the email; set auth.mailpitUrl or verify the test account by hand');
+      return;
+    }
+    const msg = await latestMessageTo(mailpit, email, since);
+    const link = msg ? extractFirstLink(msg.html, this.base) : null;
+    if (!link) {
+      this.data.manual.push('signup: verification email or link not found in the mail catcher; verify the test account by hand');
+      return;
+    }
+    await this.withPage(async (page) => { await page.goto(link); await settle(page); });
+    this.account = { email, password };
   }
 
   /** Different values in password and confirm must be blocked. Not blocked means an account was created. */
@@ -208,7 +241,7 @@ class Runner {
     await this.withPage(async (page) => {
       await page.goto(signupUrl);
       const before = new URL(page.url()).pathname;
-      await userField(page).fill(email);
+      await (await userField(page)).fill(email);
       const pws = passwordFields(page);
       await pws.nth(0).fill(generatePassword());
       await pws.nth(1).fill(generatePassword());
@@ -251,7 +284,7 @@ class Runner {
     const since = Date.now();
     await this.withPage(async (page) => {
       await page.goto(resetUrl);
-      await userField(page).fill(email);
+      await (await userField(page)).fill(email);
       await submitButton(page).click();
       await settle(page);
     });

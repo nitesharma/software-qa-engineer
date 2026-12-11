@@ -147,6 +147,31 @@ describe('auth-flows data-changing steps', () => {
   });
 });
 
+describe('signup that cannot be completed blindly', () => {
+  const approve = { create: true, edit: false };
+
+  it('fills extra required fields and completes', async () => {
+    const { ctx, result } = await runFlows({ pages: { signup: '/signup-extra' }, modules: [mod('signup')], approve });
+    expect(fixtureState.users.has(`qa-test-${ctx.runId}@example.test`)).toBe(true);
+    expect(result.findings.filter((f) => f.title.includes('did not complete'))).toEqual([]);
+  });
+
+  it('stops at a CAPTCHA without submitting', async () => {
+    const users = fixtureState.users.size;
+    const { data, titles } = await runFlows({ pages: { signup: '/signup-captcha' }, modules: [mod('signup')], approve });
+    expect(data.manual).toContain('signup has a CAPTCHA; complete it manually');
+    expect(fixtureState.users.size).toBe(users);
+    expect(has(titles, 'did not complete')).toBe(false);
+  });
+
+  it('reports an unverified P1 when every submission is rejected', async () => {
+    const { result } = await runFlows({ pages: { signup: '/signup-reject' }, modules: [mod('signup')], approve });
+    const f = result.findings.find((x) => x.title.includes('signup did not complete (unverified, needs a check)'));
+    expect(f).toMatchObject({ severity: 'P1', verified: false });
+    expect(f!.actual).toContain('Registration is closed');
+  });
+});
+
 describe('module gating', () => {
   it('ignores modules that are absent or unconfirmed', async () => {
     const { result, data } = await runFlows({ pages: { login: '/otp-login' }, modules: [mod('otp', false)] });

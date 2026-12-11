@@ -1,4 +1,5 @@
 import { mkdir, readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import AxeBuilder from '@axe-core/playwright';
@@ -24,7 +25,16 @@ type SmallTarget = { selector: string; width: number; height: number };
 const AXE_SEVERITY: Record<string, Severity> = { critical: 'P1', serious: 'P2', moderate: 'P3', minor: 'P3' };
 
 // Evaluated as a string so no bundler helper leaks into the page.
-const OVERFLOW_SCRIPT = `({ scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth })`;
+const OVERFLOW_SCRIPT = `(() => {
+  const scrollWidth = document.documentElement.scrollWidth, innerWidth = window.innerWidth;
+  window.scrollTo(1, 0);
+  // overflow:hidden still allows programmatic scrolling, so also require the viewport to be user-scrollable.
+  const h = getComputedStyle(document.documentElement).overflowX;
+  const viewportX = h === 'visible' ? getComputedStyle(document.body).overflowX : h;
+  const scrollable = window.scrollX > 0 && viewportX !== 'hidden' && viewportX !== 'clip';
+  window.scrollTo(0, 0);
+  return { scrollWidth, innerWidth, scrollable };
+})()`;
 
 const TARGET_SCRIPT = `(() => {
   const MIN = ${MIN_TARGET};
@@ -36,16 +46,36 @@ const TARGET_SCRIPT = `(() => {
   // WCAG 2.5.8 inline exception: a link that sits inside a run of text.
   const inline = (el) => el.tagName === 'A' && el.parentElement && Array.from(el.parentElement.childNodes)
     .some((n) => n.nodeType === 3 && n.textContent.trim().length > 0);
+  const clipped = (el) => {
+    const cs = getComputedStyle(el);
+    return (cs.clip && /rect\\(\\s*0(px)?[ ,]+0(px)?[ ,]+0(px)?[ ,]+0(px)?\\s*\\)/.test(cs.clip))
+      || /inset\\(\\s*(50|100)%/.test(cs.clipPath || '');
+  };
+  // WCAG equivalent-target exception: a control whose label is itself large enough.
+  const bigLabel = (el) => Array.from(el.labels || []).some((l) => {
+    const lr = l.getBoundingClientRect();
+    return lr.width >= MIN && lr.height >= MIN;
+  });
   const out = [];
   for (const el of document.querySelectorAll('a, button, input, select, textarea, [role=button], [onclick]')) {
     if (el.matches('input[type=hidden]') || !visible(el) || inline(el)) continue;
+    if (parseFloat(getComputedStyle(el).opacity) === 0 || clipped(el)) continue;
     const r = el.getBoundingClientRect();
+    if (r.width <= 1 && r.height <= 1) continue;
+    if (bigLabel(el)) continue;
     if (r.width < MIN || r.height < MIN) out.push({ selector: sel(el), width: Math.round(r.width), height: Math.round(r.height) });
   }
   return out;
 })()`;
 
-const slugOf = (route: string) => route.replace(/^\/+/, '').replace(/[^\w]+/g, '-').replace(/^-+|-+$/g, '') || 'home';
+export const slugOf = (route: string) =>
+  `${route.replace(/^\/+/, '').replace(/[^\w]+/g, '-').replace(/^-+|-+$/g, '') || 'home'}-${createHash('sha1').update(route).digest('hex').slice(0, 6)}`;
+
+const FIELD_TAGS = new Set(['input', 'textarea', 'select']);
+/** Field values can hold secrets or PII: never echo them. Other text is truncated. */
+export function safeText(c: { tag: string; text: string }): string {
+  return FIELD_TAGS.has(c.tag.toLowerCase()) ? '<form field>' : c.text.slice(0, 40);
+}
 
 const contrastScript = readFile(join(dirname(fileURLToPath(import.meta.url)), '..', 'browser', 'contrast-scan.js'), 'utf8');
 
@@ -101,7 +131,7 @@ async function scanPage(
   if (contrast.failures.length) {
     const worst = contrast.failures[0];
     const list = contrast.failures.slice(0, MAX_LISTED)
-      .map((c) => `${c.selector} "${c.text}" ${c.ratio.toFixed(2)}:1 (needs ${c.required}:1)`).join('; ');
+      .map((c) => `${c.selector} "${safeText(c)}" ${c.ratio.toFixed(2)}:1 (needs ${c.required}:1)`).join('; ');
     add({
       title: 'Text contrast below WCAG AA',
       severity: 'P2',
@@ -125,8 +155,8 @@ async function scanPage(
   }
 
   if (vp.width <= MOBILE_MAX_WIDTH) {
-    const o = (await page.evaluate(OVERFLOW_SCRIPT)) as { scrollWidth: number; innerWidth: number };
-    if (o.scrollWidth > o.innerWidth + 1) {
+    const o = (await page.evaluate(OVERFLOW_SCRIPT)) as { scrollWidth: number; innerWidth: number; scrollable: boolean };
+    if (o.scrollWidth > o.innerWidth + 1 && o.scrollable) {
       add({
         title: 'Page scrolls horizontally on a narrow viewport',
         severity: 'P2',
@@ -192,7 +222,15 @@ export async function a11yScan(ctx: Ctx, routesFlag?: string, browser?: Browser)
             const page = await context.newPage();
             page.setDefaultNavigationTimeout(NAV_TIMEOUT_MS);
             try {
-              await page.goto(new URL(t.route, ctx.config.baseUrl).href, { waitUntil: 'load' });
+              const resp = await page.goto(new URL(t.route, ctx.config.baseUrl).href, { waitUntil: 'load' });
+              const status = resp?.status() ?? 0;
+              if (status >= 400) { warnings.push(`skipped ${t.route} at ${vp.name}: HTTP ${status}`); continue; }
+              const land = new URL(page.url()).pathname;
+              const loginLike = (p: string) => /login|signin|sign-in/i.test(p);
+              if (role !== ANONYMOUS && loginLike(land) && !loginLike(t.route)) {
+                warnings.push(`skipped ${t.route} at ${vp.name}: redirected to ${land} (session not accepted)`);
+                continue;
+              }
               await scanPage(ctx, page, t, vp, vp === mobile, findings);
               used.add(`${t.route}@${vp.name}`);
             } catch (e) {

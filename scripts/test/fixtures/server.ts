@@ -71,6 +71,28 @@ routes['GET /tiny-buttons'] = page(
     '<button type="button" style="width:16px;height:16px;padding:0;border:1px solid #000"></button>',
 );
 
+routes['GET /secret-field'] = page('Secret field', '<label for="k">Key</label><input id="k" value="sk_live_SECRET123" style="color:#cbd5e1;background:#fff">');
+routes['GET /hidden-inputs'] = page(
+  'Hidden inputs',
+  '<a href="#main" style="position:absolute;clip:rect(0 0 0 0);width:1px;height:1px;overflow:hidden">Skip to content</a>' +
+    '<label style="display:inline-block;height:30px;min-width:120px;line-height:30px;position:relative">' +
+    '<input type="checkbox" style="position:absolute;opacity:0;width:1px;height:1px"> Subscribe</label>',
+);
+routes['GET /offcanvas'] = html(
+  '<!doctype html><html lang="en"><head><title>Offcanvas</title><style>html,body{overflow-x:hidden}</style></head><body><main><h1>Offcanvas</h1>' +
+    '<div style="position:absolute;left:100%;top:0;width:300px">Hidden menu</div></main></body></html>',
+);
+routes['GET /gradient'] = html(
+  '<!doctype html><html lang="en"><head><title>Gradient</title></head><body><main><h1 style="background:linear-gradient(90deg,#000,#fff);color:#fff">Over gradient</h1></main></body></html>',
+);
+routes['GET /a/b'] = page('AB', '<p>one</p>');
+routes['GET /a-b'] = page('A-B', '<p>two</p>');
+routes['GET /members'] = (req, res) => {
+  if (!sessionOf(req)) return redirect(res, '/login', 302);
+  res.setHeader('cache-control', 'no-store');
+  html('<!doctype html><html lang="en"><head><title>Members</title></head><body><main><h1>Members</h1><p style="color:#cbd5e1;background:#fff">Pale member text</p></main></body></html>')(req, res);
+};
+
 async function readBody(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const c of req) chunks.push(c as Buffer);

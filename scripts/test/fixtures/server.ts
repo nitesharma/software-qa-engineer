@@ -12,8 +12,41 @@ export function html(body: string, status = 200): Route {
 
 /** Route table keyed by "METHOD /path". Later tasks add entries here (deliberate bugs, mock Mailpit, mock Supabase). */
 export const routes: Record<string, Route> = {
-  'GET /': html('<!doctype html><html lang="en"><head><title>Fixture</title></head><body><main><h1>Fixture app</h1></main></body></html>'),
+  'GET /': html(
+    '<!doctype html><html lang="en"><head><title>Fixture</title></head><body><main><h1>Fixture app</h1><nav>' +
+    '<a href="/about">About</a> <a href="/products-list">Products</a> <a href="/logout">Log out</a> ' +
+    '<a href="/external">External</a> <a href="/spa">SPA</a> <a href="/contact">Contact</a> <a href="/dashboard">Dashboard</a>' +
+    '</nav></main><script>fetch("/api/ping")</script></body></html>',
+  ),
 };
+
+const page = (title: string, body: string) =>
+  html(`<!doctype html><html lang="en"><head><title>${title}</title></head><body><main><h1>${title}</h1>${body}</main></body></html>`);
+
+routes['GET /about'] = page('About', '<p>About us.</p>');
+routes['GET /api/ping'] = (_req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}'); };
+routes['GET /products-list'] = page(
+  'Products',
+  Array.from({ length: 200 }, (_, i) => `<a href="/products?id=${i + 1}">Product ${i + 1}</a>`).join(' '),
+);
+routes['GET /products'] = page('Product', '<p>A product.</p>');
+routes['GET /external'] = page('External', '<a href="https://example.org/">Elsewhere</a>');
+routes['GET /single'] = page('Single', '<p>No links here.</p>');
+routes['GET /spa'] = page(
+  'SPA',
+  '<button id="go">Settings</button><button id="out">Log out</button>' +
+    '<form><button type="button" id="in-form">Hidden route</button></form>' +
+    '<script>document.getElementById("go").onclick=()=>history.pushState({}, "", "/spa/settings");' +
+    'document.getElementById("in-form").onclick=()=>history.pushState({}, "", "/spa/in-form");' +
+    'document.getElementById("out").onclick=()=>history.pushState({}, "", "/spa/signed-out");</script>',
+);
+routes['GET /spa/settings'] = routes['GET /spa'];
+routes['GET /contact'] = page(
+  'Contact',
+  '<form id="contact" method="post" action="/contact"><label for="n">Name</label><input id="n" name="name" type="text">' +
+    '<label for="em">Email</label><input id="em" name="email" type="email" required autocomplete="email">' +
+    '<label for="m">Message</label><textarea id="m" name="message"></textarea><button type="submit">Send</button></form>',
+);
 
 routes['GET /low-contrast'] = html(
   '<!doctype html><html lang="en"><head><title>Low contrast</title></head><body style="background:#fff"><main><p style="color:#cbd5e1">Pale text on white</p></main></body></html>',
@@ -38,6 +71,11 @@ const sessions = new Set<string>();
 routes['POST /__reset-sessions'] = (_req, res) => { sessions.clear(); res.writeHead(204); res.end(); };
 
 routes['GET /login'] = html(loginPage());
+routes['GET /logout'] = (_req, res) => {
+  sessions.clear();
+  res.writeHead(302, { location: '/login', 'set-cookie': 'sid=; Path=/; Max-Age=0' });
+  res.end();
+};
 routes['POST /login'] = async (req, res) => {
   const form = new URLSearchParams(await readBody(req));
   if (form.get('password') === FIXTURE_PASSWORD && form.get('email')) {

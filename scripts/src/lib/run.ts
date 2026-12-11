@@ -42,6 +42,7 @@ export async function createRun(projectDir: string): Promise<Ctx> {
 }
 
 export async function openRun(projectDir: string, runId: string): Promise<Ctx> {
+  if (!/^\d{8}-\d{6}-[0-9a-f]{4}$/.test(runId)) throw new Error(`Invalid run id: ${runId}`);
   const ctx = await build(projectDir, runId);
   try {
     await access(ctx.runDir);

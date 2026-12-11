@@ -15,7 +15,11 @@ export type ParsedArgs = {
 /** Register a command by adding `name: () => import('./commands/name.js')`. Each module exports run(args). */
 export const commands: Record<string, () => Promise<{ run(args: ParsedArgs): Promise<void> }>> = {
   'new-run': () => import('./commands/new-run.js'),
+  approve: () => import('./commands/approve.js'),
+  cleanup: () => import('./commands/cleanup.js'),
 };
+
+export class UsageError extends Error {}
 
 export function parseCliArgs(argv: string[]): ParsedArgs {
   // Hand-rolled so any later command can take `--flag value`, `--flag=value` or a bare `--flag`.
@@ -30,6 +34,9 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
     if (next !== undefined && !next.startsWith('--')) { flags[a.slice(2)] = next; i++; }
     else flags[a.slice(2)] = true;
   }
+  for (const k of ['project', 'run']) {
+    if (flags[k] === true) throw new UsageError(`--${k} requires a value`);
+  }
   const { project, run, ...rest } = flags;
   return {
     command: positionals[0] ?? '',
@@ -41,7 +48,13 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
 }
 
 export async function main(argv: string[]): Promise<number> {
-  const args = parseCliArgs(argv);
+  let args: ParsedArgs;
+  try {
+    args = parseCliArgs(argv);
+  } catch (e) {
+    if (e instanceof UsageError) { console.error(e.message); return 2; }
+    throw e;
+  }
   const load = Object.hasOwn(commands, args.command) ? commands[args.command] : undefined;
   if (!load) {
     console.error(`Unknown command: ${args.command || '(none)'}`);

@@ -1,6 +1,7 @@
 import { access, mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, type Browser, type BrowserContext } from 'playwright';
+import type { QaConfig } from './config.js';
 import type { Ctx } from './run.js';
 
 export class SessionError extends Error {
@@ -140,4 +141,36 @@ async function loginClerk(ctx: Ctx, context: BrowserContext, def: { name: string
   await page.goto(ctx.config.baseUrl);
   await clerk.signIn({ page, signInParams: { strategy: 'password', identifier: user, password: pass } });
   await page.close();
+}
+
+/** True when `pathname` is one of the `crawl.exclude` paths (or below one). */
+export function isExcluded(pathname: string, exclude: string[]): boolean {
+  return exclude.some((p) => pathname === p || pathname.startsWith(p));
+}
+
+/**
+ * Read-only guard for crawling/inspection contexts: aborts every non-GET/HEAD request (reporting same-origin
+ * ones to `onBlocked`) and every navigation to another origin or to a `crawl.exclude` path (e.g. logout).
+ */
+export async function installReadOnlyGuard(
+  context: BrowserContext,
+  cfg: QaConfig,
+  onBlocked?: (call: { method: string; url: string }) => void,
+): Promise<void> {
+  const base = new URL(cfg.baseUrl);
+  await context.route('**/*', async (route) => {
+    const req = route.request();
+    const u = new URL(req.url());
+    const method = req.method();
+    if (method !== 'GET' && method !== 'HEAD') {
+      if (u.origin === base.origin) onBlocked?.({ method, url: u.pathname + u.search });
+      await route.abort('blockedbyclient');
+      return;
+    }
+    if (req.isNavigationRequest() && (u.origin !== base.origin || isExcluded(u.pathname, cfg.crawl.exclude))) {
+      await route.abort('blockedbyclient');
+      return;
+    }
+    await route.continue();
+  });
 }

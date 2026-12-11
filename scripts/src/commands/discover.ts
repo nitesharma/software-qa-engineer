@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Browser, BrowserContext, Page, Request, Response } from 'playwright';
 import type { ParsedArgs } from '../cli.js';
-import { launchBrowser, sessionFor, SessionError } from '../lib/browser.js';
+import { installReadOnlyGuard, isExcluded, launchBrowser, sessionFor, SessionError } from '../lib/browser.js';
 import { openRun, type Ctx } from '../lib/run.js';
 import { runScan, type ScanResult } from '../lib/result.js';
 
@@ -35,10 +35,6 @@ const UNSAFE_BUTTON = /log ?out|sign ?out|delete|remove/i;
 /** `pathname + '?' + sorted query keys`: the dedupe key for a URL. */
 export function routeKey(u: URL): string {
   return `${u.pathname}?${[...new Set(u.searchParams.keys())].sort().join('&')}`;
-}
-
-function isExcluded(pathname: string, exclude: string[]): boolean {
-  return exclude.some((p) => pathname === p || pathname.startsWith(p));
 }
 
 // Evaluated as strings so no bundler helper (e.g. esbuild's __name) leaks into the page.
@@ -113,21 +109,7 @@ async function crawlRole(ctx: Ctx, context: BrowserContext, warnings: string[]):
   const started = new WeakMap<Request, number>();
 
   // Read-only guard: never send a mutation, never navigate to an excluded or other-origin URL.
-  await context.route('**/*', async (route) => {
-    const req = route.request();
-    const u = new URL(req.url());
-    const method = req.method();
-    if (method !== 'GET' && method !== 'HEAD') {
-      if (u.origin === base.origin) api.push({ method, url: u.pathname + u.search, status: 0, ms: 0, bytes: 0, blocked: true });
-      await route.abort('blockedbyclient');
-      return;
-    }
-    if (req.isNavigationRequest() && (u.origin !== base.origin || isExcluded(u.pathname, exclude))) {
-      await route.abort('blockedbyclient');
-      return;
-    }
-    await route.continue();
-  });
+  await installReadOnlyGuard(context, ctx.config, (c) => api.push({ ...c, status: 0, ms: 0, bytes: 0, blocked: true }));
 
   const page = await context.newPage();
   page.setDefaultNavigationTimeout(NAV_TIMEOUT_MS);

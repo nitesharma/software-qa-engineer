@@ -72,8 +72,8 @@ async function readBody(req: IncomingMessage): Promise<string> {
 
 const loginPage = (error = '') =>
   `<!doctype html><html lang="en"><head><title>Login</title></head><body><main><h1>Log in</h1>${error ? `<p role="alert">${error}</p>` : ''}` +
-  `<form method="post" action="/login"><label for="e">Email</label><input id="e" name="email" type="text">` +
-  `<label for="p">Password</label><input id="p" name="password" type="password">` +
+  `<form method="post" action="/login"><label for="e">Email</label><input id="e" name="email" type="text" autocomplete="username">` +
+  `<label for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password">` +
   `<label for="rm"><input id="rm" name="remember" type="checkbox"> Remember me</label><button type="submit">Log in</button></form>` +
   `<p><a href="/reset">Forgot password?</a> <a href="/signup-bad">Sign up</a></p>` +
   `<button type="button">Continue with Google</button></main></body></html>`;
@@ -83,19 +83,146 @@ export const FIXTURE_PASSWORD = 'fixture-pass';
 
 /** Server-side session store; POST /__reset-sessions invalidates every issued sid. */
 const sessions = new Set<string>();
+const sessionOf = (req: IncomingMessage): string | undefined => {
+  const sid = /(?:^|;\s*)sid=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
+  return sid && sessions.has(sid) ? sid : undefined;
+};
 routes['POST /__reset-sessions'] = (_req, res) => { sessions.clear(); res.writeHead(204); res.end(); };
 
 routes['GET /login'] = html(loginPage());
-/** Minimal pages for auth-detect; Task 7 fleshes these out. */
+/** Mutable fixture state for the auth-flow tests (users, mail, reset tokens). Tests may read it to prove nothing changed. */
+export const fixtureState = {
+  users: new Map<string, string>(),
+  mail: [] as { id: string; to: string; created: string; html: string; text: string }[],
+  resetTokens: new Map<string, { email: string; used: boolean }>(),
+};
+
+const origin = (req: IncomingMessage) => `http://${req.headers.host ?? 'fixture'}`;
+const redirect = (res: ServerResponse, to: string, status = 303) => { res.writeHead(status, { location: to }); res.end(); };
+
+/** Deliberately poor signup: no confirm field, autocomplete=off, no show/hide toggle, inputs outside a <form>. */
 routes['GET /signup-bad'] = page(
   'Sign up',
-  '<form method="post" action="/signup-bad"><label for="se">Email</label><input id="se" name="email" type="text">' +
-    '<label for="sp">Password</label><input id="sp" name="password" type="password"><button type="submit">Create account</button></form>',
+  '<label for="se">Email</label><input id="se" name="email" type="text">' +
+    '<label for="sp">Password</label><input id="sp" name="password" type="password" autocomplete="off"><button>Create account</button>',
 );
+const SIGNUP_GOOD = (error = '') =>
+  page(
+    'Sign up',
+    '<form id="f" method="post" action="/signup-good" novalidate>' +
+      '<label for="ge">Email</label><input id="ge" name="email" type="email" autocomplete="email">' +
+      '<label for="gp">Password</label><span><input id="gp" name="password" type="password" autocomplete="new-password">' +
+      '<button type="button" id="tg" aria-label="Show password">Show</button></span>' +
+      '<label for="gc">Confirm password</label><input id="gc" name="confirm" type="password" autocomplete="new-password">' +
+      `<p id="err" role="alert"${error ? '' : ' hidden'}>${error || 'Passwords do not match'}</p>` +
+      '<button type="submit">Create account</button></form>' +
+      '<script>const gp=document.getElementById("gp"),gc=document.getElementById("gc"),err=document.getElementById("err");' +
+      'document.getElementById("tg").onclick=()=>{gp.type=gp.type==="password"?"text":"password"};' +
+      'document.getElementById("f").onsubmit=(e)=>{if(gp.value!==gc.value){e.preventDefault();err.hidden=false}};</script>',
+  );
+routes['GET /signup-good'] = SIGNUP_GOOD();
+routes['POST /signup-good'] = async (req, res) => {
+  const form = new URLSearchParams(await readBody(req));
+  const email = (form.get('email') ?? '').toLowerCase();
+  if (!email || !form.get('password') || form.get('password') !== form.get('confirm')) return SIGNUP_GOOD('Check your details')(req, res);
+  if (fixtureState.users.has(email)) return SIGNUP_GOOD('That email is already registered')(req, res);
+  fixtureState.users.set(email, form.get('password')!);
+  redirect(res, '/welcome');
+};
+routes['GET /welcome'] = page('Welcome', '<p>Account created.</p>');
+
 routes['GET /reset'] = page(
   'Reset password',
-  '<form method="post" action="/reset"><label for="re">Email</label><input id="re" name="email" type="text"><button type="submit">Send reset link</button></form>',
+  '<form method="post" action="/reset"><label for="re">Email</label><input id="re" name="email" type="text" autocomplete="email"><button type="submit">Send reset link</button></form>',
 );
+routes['POST /reset'] = async (req, res) => {
+  const email = (new URLSearchParams(await readBody(req)).get('email') ?? '').toLowerCase();
+  if (fixtureState.users.has(email)) {
+    const token = `t${Math.random().toString(36).slice(2)}`;
+    fixtureState.resetTokens.set(token, { email, used: false });
+    const link = `${origin(req)}/reset/confirm?token=${token}`;
+    fixtureState.mail.push({
+      id: `m${fixtureState.mail.length + 1}`, to: email, created: new Date().toISOString(),
+      html: `<p>Hello,</p><p><a href="${link}">Reset your password</a></p>`, text: `Reset your password: ${link}`,
+    });
+  }
+  page('Check your email', '<p>If that account exists, we sent a reset link.</p>')(req, res);
+};
+const RESET_FORM = (token: string) =>
+  page(
+    'Choose a new password',
+    '<form method="post" action="/reset/confirm">' +
+      `<input type="hidden" name="token" value="${token}">` +
+      '<label for="np">New password</label><span><input id="np" name="password" type="password" autocomplete="new-password">' +
+      '<button type="button" id="tg" aria-label="Show password">Show</button></span>' +
+      '<label for="nc">Confirm password</label><input id="nc" name="confirm" type="password" autocomplete="new-password">' +
+      '<button type="submit">Save password</button></form>' +
+      '<script>const np=document.getElementById("np");document.getElementById("tg").onclick=()=>{np.type=np.type==="password"?"text":"password"};</script>',
+  );
+const BAD_LINK = page('Link problem', '<p role="alert">This reset link is invalid or has expired.</p>');
+routes['GET /reset/confirm'] = (req, res) => {
+  const token = new URL(req.url ?? '/', 'http://fixture').searchParams.get('token') ?? '';
+  const t = fixtureState.resetTokens.get(token);
+  if (!t || t.used) { res.statusCode = 400; return BAD_LINK(req, res); }
+  RESET_FORM(token)(req, res);
+};
+routes['POST /reset/confirm'] = async (req, res) => {
+  const form = new URLSearchParams(await readBody(req));
+  const t = fixtureState.resetTokens.get(form.get('token') ?? '');
+  if (!t || t.used || !form.get('password') || form.get('password') !== form.get('confirm')) { res.statusCode = 400; return BAD_LINK(req, res); }
+  t.used = true;
+  fixtureState.users.set(t.email, form.get('password')!);
+  redirect(res, '/login');
+};
+
+/** Mock Mailpit HTTP API. */
+routes['GET /mailpit/api/v1/messages'] = (_req, res) => {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({
+    messages: [...fixtureState.mail].reverse().map((m) => ({ ID: m.id, To: [{ Address: m.to }], Created: m.created })),
+  }));
+};
+/** Prefix routes ("METHOD /prefix/") for paths with a dynamic tail. */
+export const prefixRoutes: Record<string, Route> = {
+  'GET /mailpit/api/v1/message/': (req, res) => {
+    const id = decodeURIComponent(new URL(req.url ?? '/', 'http://fixture').pathname.split('/').pop() ?? '');
+    const m = fixtureState.mail.find((x) => x.id === id);
+    res.writeHead(m ? 200 : 404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(m ? { ID: m.id, HTML: m.html, Text: m.text } : { error: 'not found' }));
+  },
+};
+
+/** Login that only works when keydown events fired (breaks with autofill, which sets values without key events). */
+routes['GET /login-keyonly'] = page(
+  'Log in',
+  '<form id="f" method="post" action="/login">' +
+    '<label for="ke">Email</label><input id="ke" type="text" autocomplete="username">' +
+    '<label for="kp">Password</label><input id="kp" type="password" autocomplete="current-password">' +
+    '<input type="hidden" id="he" name="email"><input type="hidden" id="hp" name="password">' +
+    '<p id="er" role="alert" hidden>Enter your email and password</p><button type="submit">Log in</button></form>' +
+    '<script>const st={e:"",p:""};const ke=document.getElementById("ke"),kp=document.getElementById("kp");' +
+    'ke.addEventListener("keydown",()=>setTimeout(()=>{st.e=ke.value},0));kp.addEventListener("keydown",()=>setTimeout(()=>{st.p=kp.value},0));' +
+    'document.getElementById("f").onsubmit=(ev)=>{if(!st.e||!st.p){ev.preventDefault();document.getElementById("er").hidden=false;return}' +
+    'document.getElementById("he").value=st.e;document.getElementById("hp").value=st.p};</script>',
+);
+/** Login that tells an unknown email apart from a wrong password. */
+routes['GET /login-leaky'] = html(loginPage().replace('action="/login"', 'action="/login-leaky"'));
+routes['POST /login-leaky'] = async (req, res) => {
+  const form = new URLSearchParams(await readBody(req));
+  const email = (form.get('email') ?? '').toLowerCase();
+  if (!fixtureState.users.has(email) && email !== 'u@example.com') return html(loginPage('No account found for that email'), 401)(req, res);
+  return html(loginPage('Wrong password'), 401)(req, res);
+};
+
+routes['GET /admin'] = (req, res) => {
+  if (!sessionOf(req)) return redirect(res, '/login', 302);
+  page('Admin', '<p>Admin console.</p>')(req, res);
+};
+routes['GET /billing'] = (req, res) => {
+  if (!sessionOf(req)) return redirect(res, '/login', 302); // anonymous lands on the login page with HTTP 200
+  page('Billing', '<p>Invoices.</p>')(req, res);
+};
+
 /** Pages with look-alike text that must not produce signals. */
 routes['GET /login-noisy'] = html(
   '<!doctype html><html lang="en"><head><title>Noisy</title></head><body><main><h1>Welcome</h1>' +
@@ -123,23 +250,24 @@ routes['GET /logout'] = (_req, res) => {
 };
 routes['POST /login'] = async (req, res) => {
   const form = new URLSearchParams(await readBody(req));
-  if (form.get('password') === FIXTURE_PASSWORD && form.get('email')) {
+  const email = (form.get('email') ?? '').toLowerCase();
+  const registered = fixtureState.users.get(email);
+  const valid = registered !== undefined ? form.get('password') === registered : form.get('password') === FIXTURE_PASSWORD;
+  if (valid && email) {
     const sid = `s${Math.random().toString(36).slice(2)}`;
     sessions.add(sid);
-    res.writeHead(303, { location: '/dashboard', 'set-cookie': `sid=${sid}; Path=/; HttpOnly` });
+    // "Remember me" makes the cookie persistent; otherwise it is a session cookie.
+    const persist = form.get('remember') ? '; Max-Age=2592000' : '';
+    res.writeHead(303, { location: '/dashboard', 'set-cookie': `sid=${sid}; Path=/; HttpOnly${persist}` });
     res.end();
     return;
   }
   html(loginPage('Invalid credentials'), 401)(req, res);
 };
 routes['GET /dashboard'] = (req, res) => {
-  const sid = /(?:^|;\s*)sid=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
-  if (!sid || !sessions.has(sid)) {
-    res.writeHead(302, { location: '/login' });
-    res.end();
-    return;
-  }
-  html('<!doctype html><html lang="en"><head><title>Dashboard</title></head><body><main><h1>Dashboard</h1></main></body></html>')(req, res);
+  if (!sessionOf(req)) return redirect(res, '/login', 302);
+  res.setHeader('cache-control', 'no-store');
+  html('<!doctype html><html lang="en"><head><title>Dashboard</title></head><body><main><h1>Dashboard</h1><p>Private account data.</p><a href="/logout">Log out</a></main></body></html>')(req, res);
 };
 routes['POST /auth/v1/token'] = async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://fixture');
@@ -154,7 +282,8 @@ routes['POST /auth/v1/token'] = async (req, res) => {
 export async function startFixtureServer(): Promise<{ url: string; close(): Promise<void> }> {
   const server = createServer(async (req, res) => {
     const path = new URL(req.url ?? '/', 'http://fixture').pathname;
-    const route = routes[`${req.method} ${path}`];
+    const prefix = Object.keys(prefixRoutes).find((k) => `${req.method} ${path}`.startsWith(k));
+    const route = routes[`${req.method} ${path}`] ?? (prefix ? prefixRoutes[prefix] : undefined);
     if (!route) {
       res.writeHead(404, { 'content-type': 'text/plain' });
       res.end('not found');

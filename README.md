@@ -68,6 +68,7 @@ git clone https://github.com/nitesharma/software-qa-engineer.git .claude/skills/
 Add to your project's `.cursorrules`, `.windsurfrules`, or `.github/copilot-instructions.md`:
 ```markdown
 When asked to test, audit, or verify software, follow the protocol in SKILL.md:
+- Only test systems you are authorized to test; run fuzzing, security, and payment tests in staging/test mode, never against production with real data or real cards.
 - Audit UI contrast against WCAG AA (4.5:1 body, 3:1 large).
 - Enforce button hierarchy (single primary CTA, secondary vs destructive).
 - Test state persistence across refresh and back/forward navigation.

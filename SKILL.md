@@ -32,6 +32,17 @@ Unlike superficial sanity checkers that simply verify a page loads without crash
 
 ---
 
+## Bundled Resources (load when the phase needs them)
+
+| File | Load it when |
+| :--- | :--- |
+| [`references/ui-contrast-and-design-system-audit.md`](references/ui-contrast-and-design-system-audit.md) | Phase 2: it holds the in-browser contrast scanning script, WCAG thresholds, and the button-hierarchy matrix. Run the script rather than eyeballing contrast. |
+| [`references/boundary-fuzzing-payloads.md`](references/boundary-fuzzing-payloads.md) | Phase 3: the full boundary-value and fuzzing payload list for strings, numbers, and dates. |
+| [`references/automation-awesomeness-rules.md`](references/automation-awesomeness-rules.md) | Writing or reviewing automated tests: synchronization, locator, and test-architecture rules. |
+| [`templates/qa-audit-report.md`](templates/qa-audit-report.md) | Writing the final deliverable: copy this structure for every audit report. |
+
+---
+
 ## The 4 Pillars of Real QA
 
 ```
@@ -52,6 +63,14 @@ Unlike superficial sanity checkers that simply verify a page loads without crash
 
 ## Execution Methodology
 
+### Phase 0: Authorization & Environment Guardrails (mandatory)
+Confirm these before running any test. If any answer is unknown, ask the user before proceeding.
+1. **Authorized scope**: Only test systems the user owns or has explicit permission to test. Security probes (XSS/SQLi payloads, IDOR, RBAC bypass attempts) against third-party sites without authorization are off-limits.
+2. **Non-production first**: Run destructive, high-volume, fuzzing, and security tests against local, staging, or test environments. Against production, limit yourself to read-only checks (visual, contrast, responsive, navigation) unless the user explicitly authorizes more.
+3. **No real money or real data**: Use the payment provider's test mode and published test cards only. Never enter real card numbers or real credentials, and never trigger real charges, emails, or SMS to real people. Double-submit and idempotency tests on payment flows run only in test mode.
+4. **Test accounts only**: Use dedicated test users and tenants for RBAC/IDOR checks; never access or modify another real user's data. If an IDOR succeeds, stop at proof (status code and response shape) and don't read further into that data.
+5. **Clean up**: Delete or flag the records your tests created.
+
 ### Phase 1: Test Matrix & Scope Definition
 Before touching any tool, map out the test matrix:
 1. **Target Endpoints / Routes / Screens**: What surfaces are in scope?
@@ -68,7 +87,8 @@ Examine the interface against professional design standards and WCAG accessibili
 - **Text-to-Background Contrast & Legibility**:
   - **Luminance Contrast Ratios**: Enforce WCAG 2.1 AA standards:
     - Normal body text (< 18pt / 24px): Minimum **4.5:1** contrast ratio.
-    - Large text (≥ 18pt / 24px or ≥ 14pt / 18.5px bold): Minimum **3.0:1** contrast ratio.
+    - Large text (≥ 18pt / 24px, or ≥ 14pt / 18.66px bold): Minimum **3.0:1** contrast ratio.
+    - Disabled controls are exempt from WCAG 1.4.3; report illegible disabled text as a usability issue, not a WCAG failure.
     - Interactive controls, borders, and UI icons: Minimum **3.0:1** against adjacent background.
   - **Low-Contrast Anti-Patterns to Flag**:
     - Dark text on dark background (e.g. `#333333` or `#555555` on `#121212` or `#1e1e1e`).
@@ -76,7 +96,7 @@ Examine the interface against professional design standards and WCAG accessibili
     - Low-contrast placeholder text inside input fields that cannot be read.
     - Text over hero images, gradients, or translucent cards without adequate backdrop scrim/overlay.
     - Inverted contrast failures on hover/active states (e.g. hover turning text transparent or identical to background).
-  - Use `browser_evaluate` or CDP to inspect computed styles (`window.getComputedStyle(el).color` and `backgroundColor`).
+  - Run the contrast scanning script in [`references/ui-contrast-and-design-system-audit.md`](references/ui-contrast-and-design-system-audit.md) via `browser_evaluate` (or your browser tool's JS evaluation). Don't hand-compute from a single element's `backgroundColor`: transparent backgrounds must be composited up the ancestor chain.
 - **Button Semantics & Design System Action Hierarchy**:
   - **Single Primary Action Rule**: Exactly **ONE** primary filled/accent call-to-action per visual focus area (modal, card, form, header). Flag screens with multiple competing primary buttons (creates decision paralysis) or screens missing a primary action.
   - **Secondary vs Primary Differentiation**:
@@ -102,7 +122,7 @@ Examine the interface against professional design standards and WCAG accessibili
   - Verify hamburger menus, touch targets (minimum 44×44px), sticky bars, and absence of horizontal scrollbars.
 
 ### Phase 3: UX, State Machine & Workflow Testing
-- **Boundary Value Analysis (BVA) & Fuzzing**:
+- **Boundary Value Analysis (BVA) & Fuzzing** (full payload list: [`references/boundary-fuzzing-payloads.md`](references/boundary-fuzzing-payloads.md); security probes only within Phase 0 scope):
   - Strings: Empty `""`, whitespace `"   "`, unicode/emojis (`👨‍👩‍👧‍👦`), RTL languages, XSS probes (`<script>alert(1)</script>`), SQL syntax (`' OR '1'='1`).
   - Numbers: `0`, `-1`, max integer (`2147483647`), extreme decimals (`0.00001`), invalid formats (`1e10`, `abc`).
   - Dates: Leap years, past dates where future required, timezone offsets.
@@ -111,7 +131,7 @@ Examine the interface against professional design standards and WCAG accessibili
   - What happens when using browser **Back** and **Forward** buttons? Does the app enter a broken state?
   - What happens on tab duplication or session resumption?
 - **Concurrency & Idempotency**:
-  - Double-click primary submission buttons rapidly (e.g. "Pay Now", "Create Order"). Does it trigger duplicate transactions or create orphan records?
+  - Double-click primary submission buttons rapidly (e.g. "Pay Now", "Create Order"; payment flows in test mode only). Does it trigger duplicate transactions or create orphan records?
   - Verify optimistic updates: if network fails or returns 500, does the UI revert cleanly or remain in a false-success state?
 
 ### Phase 4: API, Backend & Network Validation
@@ -129,6 +149,7 @@ Monitor network calls using Playwright MCP (`browser_network_requests`, `browser
   - Ensure operations are atomic: a failed multi-step action must roll back and leave no orphaned rows in related tables.
 
 ### Phase 5: RBAC & Permission Boundary Check
+Only within the authorized scope from Phase 0, using test accounts you control.
 - Attempt to access admin routes directly by URL as an unauthenticated or standard user.
 - Test for **Insecure Direct Object Reference (IDOR)**: replace resource IDs in requests (e.g., `/api/documents/1001` → `/api/documents/1002`) to ensure tenant isolation.
 
@@ -180,17 +201,17 @@ Every issue must be assigned a clear Priority and Severity:
 
 ## Defect Reporting Format & Deliverables
 
-Every audit MUST produce an exhaustive, structured Defect Log. Never output vague or summarized bullet points; every finding must include exact reproduction steps, technical evidence, and a remediation fix:
+Every audit MUST produce an exhaustive, structured Defect Log, written using the full report structure in [`templates/qa-audit-report.md`](templates/qa-audit-report.md). Never output vague or summarized bullet points; every finding must include exact reproduction steps, technical evidence, and a remediation fix:
 
 ```markdown
-### [DEFECT-001] [P2] Insufficient text contrast on dark card subtitle (2.1:1 vs 4.5:1 required)
+### [DEFECT-001] [P2] Insufficient text contrast on dark card subtitle (2.17:1 vs 4.5:1 required)
 - **Severity**: P2 Major (Accessibility / Visual Design)
 - **Category**: Visual Contrast / A11y
 - **Environment**: URL: `/dashboard/billing`, Viewport: 1280x800, Theme: Dark Mode
 - **Impact**: Subtitle text is illegible for low-vision users and fails WCAG AA compliance.
 
 #### Description
-The invoice billing subtitle uses `#4a5568` (slate gray) text over a `#1a202c` (dark charcoal) card background. The calculated contrast ratio is only 2.1:1, well below the required 4.5:1 threshold.
+The invoice billing subtitle uses `#4a5568` (slate gray) text over a `#1a202c` (dark charcoal) card background. The calculated contrast ratio is only 2.17:1, well below the required 4.5:1 threshold.
 
 #### Pre-conditions
 - User navigated to `/dashboard/billing`
@@ -211,11 +232,11 @@ Text color is `#4a5568`, blending into the dark background and rendering nearly 
 - **Element Selector**: `.billing-card > .invoice-subtitle`
 - **Computed Color**: `rgb(74, 85, 104)` (`#4a5568`)
 - **Computed Background**: `rgb(26, 32, 44)` (`#1a202c`)
-- **Measured Contrast Ratio**: `2.12 : 1` (WCAG AA FAIL; minimum 4.5:1 needed)
+- **Measured Contrast Ratio**: `2.17 : 1` (WCAG AA FAIL; minimum 4.5:1 needed)
 - **Screenshot / Evidence**: `MEDIA:/path/to/screenshots/defect_001_contrast.png`
 
 #### Suggested Fix
-Update the CSS text color from `text-slate-600` to `text-slate-300` (`#cbd5e1`), achieving an 8.2:1 contrast ratio.
+Update the CSS text color from `#4a5568` to `#cbd5e1` (Tailwind `slate-300`), achieving a 10.99:1 contrast ratio.
 ```
 
 ---

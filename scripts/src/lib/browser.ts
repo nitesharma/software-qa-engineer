@@ -1,4 +1,4 @@
-import { access, mkdir } from 'node:fs/promises';
+import { access, mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, type Browser, type BrowserContext } from 'playwright';
 import type { Ctx } from './run.js';
@@ -31,6 +31,22 @@ function credentials(ctx: Ctx, role: { name: string; usernameEnv?: string; passw
   return { user, pass };
 }
 
+/** Opens the role's home (or /); a landing on the login page means the cached session is stale. */
+async function cacheStillValid(ctx: Ctx, context: BrowserContext, home?: string): Promise<boolean> {
+  const page = await context.newPage();
+  try {
+    await page.goto(new URL(home ?? '/', ctx.config.baseUrl).href);
+    const url = new URL(page.url());
+    const login = ctx.config.auth.pages.login;
+    if (login && url.pathname === new URL(login, ctx.config.baseUrl).pathname) return false;
+    return !/login|signin|sign-in/i.test(url.pathname);
+  } catch {
+    return false;
+  } finally {
+    await page.close();
+  }
+}
+
 /**
  * Returns a browser context logged in as `role`. The storage state is cached at runDir/sessions/<role>.json
  * and reused by later calls (the file holds cookies; .qa/runs/ is git-ignored).
@@ -48,7 +64,12 @@ export async function sessionFor(
   const file = join(ctx.runDir, 'sessions', `${role}.json`);
 
   if (def.auth === 'none') return browser.newContext(base);
-  if (await exists(file)) return browser.newContext({ ...base, storageState: file });
+  if (await exists(file)) {
+    const cached = await browser.newContext({ ...base, storageState: file });
+    if (await cacheStillValid(ctx, cached, def.home)) return cached;
+    await cached.close();
+    await rm(file, { force: true });
+  }
 
   await mkdir(join(ctx.runDir, 'sessions'), { recursive: true });
   const context = await browser.newContext(base);

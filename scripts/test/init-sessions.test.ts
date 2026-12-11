@@ -108,6 +108,24 @@ describe('sessionFor', () => {
     expect((await stat(file)).mtimeMs).toBe(m1);
   });
 
+  it('re-logs in when the cached session was invalidated server-side', async () => {
+    const ctx = await createRun(await makeProject(minimalConfig({
+      roles: [{ name: 'user', auth: 'ui-form', usernameEnv: 'U_EMAIL', passwordEnv: 'U_PASS', home: '/dashboard' }],
+      auth: { pages: { login: '/login' }, modules: [] },
+    }), { '.qa/.env': `U_EMAIL=a@example.com\nU_PASS=${FIXTURE_PASSWORD}\n` }));
+    await (await sessionFor(ctx, browser, 'user')).close();
+    const file = join(ctx.runDir, 'sessions', 'user.json');
+    const before = await readFile(file, 'utf8');
+    await fetch(`${ctx.config.baseUrl}/__reset-sessions`, { method: 'POST' });
+    const c = await sessionFor(ctx, browser, 'user');
+    const page = await c.newPage();
+    const res = await page.goto(`${ctx.config.baseUrl}/dashboard`);
+    expect(res?.status()).toBe(200);
+    expect(page.url()).toContain('/dashboard');
+    expect(await readFile(file, 'utf8')).not.toBe(before);
+    await c.close();
+  });
+
   it('throws SessionError on a wrong password and never leaks it', async () => {
     const ctx = await createRun(await makeProject(minimalConfig({
       roles: [{ name: 'user', auth: 'ui-form', usernameEnv: 'U_EMAIL', passwordEnv: 'U_PASS' }],

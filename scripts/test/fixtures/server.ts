@@ -29,18 +29,25 @@ const loginPage = (error = '') =>
 /** Test credentials accepted by the fixture login and mock Supabase token endpoint. */
 export const FIXTURE_PASSWORD = 'fixture-pass';
 
+/** Server-side session store; POST /__reset-sessions invalidates every issued sid. */
+const sessions = new Set<string>();
+routes['POST /__reset-sessions'] = (_req, res) => { sessions.clear(); res.writeHead(204); res.end(); };
+
 routes['GET /login'] = html(loginPage());
 routes['POST /login'] = async (req, res) => {
   const form = new URLSearchParams(await readBody(req));
   if (form.get('password') === FIXTURE_PASSWORD && form.get('email')) {
-    res.writeHead(303, { location: '/dashboard', 'set-cookie': 'sid=fixture-session; Path=/; HttpOnly' });
+    const sid = `s${Math.random().toString(36).slice(2)}`;
+    sessions.add(sid);
+    res.writeHead(303, { location: '/dashboard', 'set-cookie': `sid=${sid}; Path=/; HttpOnly` });
     res.end();
     return;
   }
   html(loginPage('Invalid credentials'), 401)(req, res);
 };
 routes['GET /dashboard'] = (req, res) => {
-  if (!/(?:^|;\s*)sid=fixture-session/.test(req.headers.cookie ?? '')) {
+  const sid = /(?:^|;\s*)sid=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
+  if (!sid || !sessions.has(sid)) {
     res.writeHead(302, { location: '/login' });
     res.end();
     return;

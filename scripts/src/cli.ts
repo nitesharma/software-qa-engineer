@@ -1,0 +1,63 @@
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export type ParsedArgs = {
+  command: string;
+  /** Absolute project directory (--project, default cwd). */
+  project: string;
+  /** Run id (--run), if given. */
+  run?: string;
+  /** All other --flag [value] pairs; bare flags are `true`. */
+  flags: Record<string, string | boolean>;
+  positionals: string[];
+};
+
+/** Register a command by adding `name: () => import('./commands/name.js')`. Each module exports run(args). */
+export const commands: Record<string, () => Promise<{ run(args: ParsedArgs): Promise<void> }>> = {
+  'new-run': () => import('./commands/new-run.js'),
+};
+
+export function parseCliArgs(argv: string[]): ParsedArgs {
+  // Hand-rolled so any later command can take `--flag value`, `--flag=value` or a bare `--flag`.
+  const flags: Record<string, string | boolean> = {};
+  const positionals: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith('--')) { positionals.push(a); continue; }
+    const eq = a.indexOf('=');
+    if (eq > 0) { flags[a.slice(2, eq)] = a.slice(eq + 1); continue; }
+    const next = argv[i + 1];
+    if (next !== undefined && !next.startsWith('--')) { flags[a.slice(2)] = next; i++; }
+    else flags[a.slice(2)] = true;
+  }
+  const { project, run, ...rest } = flags;
+  return {
+    command: positionals[0] ?? '',
+    project: resolve(typeof project === 'string' ? project : process.cwd()),
+    run: typeof run === 'string' ? run : undefined,
+    flags: rest,
+    positionals: positionals.slice(1),
+  };
+}
+
+export async function main(argv: string[]): Promise<number> {
+  const args = parseCliArgs(argv);
+  const load = Object.hasOwn(commands, args.command) ? commands[args.command] : undefined;
+  if (!load) {
+    console.error(`Unknown command: ${args.command || '(none)'}`);
+    console.error(`Usage: tsx scripts/src/cli.ts <command> --project <dir> [--run <id>] [flags]`);
+    console.error(`Commands:\n  ${Object.keys(commands).join('\n  ')}`);
+    return 2;
+  }
+  try {
+    await (await load()).run(args);
+    return 0;
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e));
+    return 1;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = await main(process.argv.slice(2));
+}

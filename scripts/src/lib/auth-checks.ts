@@ -94,7 +94,7 @@ export type Draft = {
   verified?: boolean;
 };
 
-/** Collects findings with sequential ids; every one is verified because it was reproduced in a browser. */
+/** Collects findings with sequential ids. `verified` defaults to true (reproduced in a browser); a draft sets it to false when it could not be confirmed. */
 export class Findings {
   list: Finding[] = [];
   constructor(private prefix: string, private defaultCategory: Category = 'auth') {}
@@ -212,12 +212,24 @@ export async function attemptLogin(page: Page, email: string, password: string, 
   await settle(page);
 }
 
-/** After a submit: true when the URL left `startPath` or the password field went away. */
-export async function leftLogin(page: Page, startPath: string, timeout = 2_000): Promise<boolean> {
-  return Promise.any([
-    page.waitForURL((u) => u.pathname !== startPath, { timeout }).then(() => true),
-    page.locator('input[type=password]').first().waitFor({ state: 'hidden', timeout }).then(() => true),
-  ]).catch(() => false);
+/**
+ * True when the browser really is logged in after a login/signup submit. With `home` (a private page) it opens that
+ * page in a new tab of the same context and requires that it does not bounce to a login-like path. Without `home`
+ * the current page must be off any login-like path and show no password field.
+ */
+export async function isLoggedIn(page: Page, ctx: Ctx, home?: string): Promise<boolean> {
+  const loginPath = ctx.config.auth.pages.login;
+  const clean = async (p: Page) => !loginLike(new URL(p.url()).pathname, loginPath) && (await p.locator('input[type=password]:visible').count()) === 0;
+  if (!home) return clean(page);
+  const p = await page.context().newPage();
+  try {
+    await p.goto(new URL(home, ctx.config.baseUrl).href);
+    return await clean(p);
+  } catch {
+    return false;
+  } finally {
+    await p.close();
+  }
 }
 
 /** Visible error/alert text, or the whole body text when nothing looks like an error. Given emails are masked. */

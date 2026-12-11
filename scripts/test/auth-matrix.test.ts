@@ -14,7 +14,7 @@ afterAll(async () => { await server.close(); });
 
 type Row = { role: string; route: string; expected: string; actual: string };
 
-async function matrixRun(access: unknown[], withDiscover = true) {
+async function matrixRun(access: unknown[], withDiscover = true, extraRoutes: string[] = []) {
   const dir = await makeProject(
     minimalConfig({
       baseUrl: server.url,
@@ -26,7 +26,7 @@ async function matrixRun(access: unknown[], withDiscover = true) {
   );
   const ctx = await createRun(dir);
   if (withDiscover) {
-    const routes = ['/dashboard', '/admin', '/billing', '/about'];
+    const routes = ['/dashboard', '/admin', '/billing', '/about', ...extraRoutes];
     await writeResult(ctx.runDir, {
       scan: 'discover', status: 'ok', startedAt: '', finishedAt: '', findings: [],
       data: { byRole: { user: { routes, forms: [], api: [] }, anonymous: { routes: ['/about', '/login'], forms: [], api: [] } }, warnings: [] },
@@ -61,6 +61,17 @@ describe('auth-matrix', () => {
     const res = JSON.parse(await readFile(join(ctx.runDir, 'results', 'auth-matrix.json'), 'utf8')) as ScanResult;
     expect(res.findings).toHaveLength(1);
     expect(res.findings[0]).toMatchObject({ severity: 'P1', category: 'functional', route: '/billing' });
+  });
+
+  it('treats a redirect to a 403 page as deny and any other redirect as an unverified P0', async () => {
+    const { ctx, args } = await matrixRun([{ role: 'user', allow: [], deny: ['/to-403', '/to-home'] }], true, ['/to-403', '/to-home']);
+    await runMatrix(args);
+    const res = JSON.parse(await readFile(join(ctx.runDir, 'results', 'auth-matrix.json'), 'utf8')) as ScanResult;
+    const matrix = (res.data as { matrix: Row[] }).matrix;
+    expect(matrix.find((r) => r.role === 'user' && r.route === '/to-403')).toMatchObject({ expected: 'deny', actual: 'deny' });
+    expect(res.findings).toHaveLength(1);
+    expect(res.findings[0]).toMatchObject({ severity: 'P0', verified: false, route: '/to-home' });
+    expect(res.findings[0].actual).toContain('redirected to /');
   });
 
   it('asks for discover results first', async () => {

@@ -94,7 +94,9 @@ routes['GET /login'] = html(loginPage());
 export const fixtureState = {
   users: new Map<string, string>(),
   mail: [] as { id: string; to: string; created: string; html: string; text: string }[],
-  resetTokens: new Map<string, { email: string; used: boolean }>(),
+  resetTokens: new Map<string, { email: string; used: boolean; mode: string }>(),
+  /** Passwords that keep working next to the stored one (the 'keepold' reset bug). */
+  altPasswords: new Map<string, Set<string>>(),
 };
 
 const origin = (req: IncomingMessage) => `http://${req.headers.host ?? 'fixture'}`;
@@ -160,49 +162,66 @@ routes['GET /signup-reject'] = signupForm('/signup-reject');
 routes['POST /signup-reject'] = (req, res) => signupForm('/signup-reject', '', 'Registration is closed')(req, res);
 routes['GET /welcome'] = page('Welcome', '<p>Account created.</p>');
 
-routes['GET /reset'] = page(
-  'Reset password',
-  '<form method="post" action="/reset"><label for="re">Email</label><input id="re" name="email" type="text" autocomplete="email"><button type="submit">Send reset link</button></form>',
-);
-routes['POST /reset'] = async (req, res) => {
-  const email = (new URLSearchParams(await readBody(req)).get('email') ?? '').toLowerCase();
-  if (fixtureState.users.has(email)) {
-    const token = `t${Math.random().toString(36).slice(2)}`;
-    fixtureState.resetTokens.set(token, { email, used: false });
-    const link = `${origin(req)}/reset/confirm?token=${token}`;
-    fixtureState.mail.push({
-      id: `m${fixtureState.mail.length + 1}`, to: email, created: new Date().toISOString(),
-      html: `<p>Hello,</p><p><a href="${link}">Reset your password</a></p>`, text: `Reset your password: ${link}`,
-    });
-  }
-  page('Check your email', '<p>If that account exists, we sent a reset link.</p>')(req, res);
-};
-const RESET_FORM = (token: string) =>
-  page(
-    'Choose a new password',
-    '<form method="post" action="/reset/confirm">' +
-      `<input type="hidden" name="token" value="${token}">` +
-      '<label for="np">New password</label><span><input id="np" name="password" type="password" autocomplete="new-password">' +
-      '<button type="button" id="tg" aria-label="Show password">Show</button></span>' +
-      '<label for="nc">Confirm password</label><input id="nc" name="confirm" type="password" autocomplete="new-password">' +
-      '<button type="submit">Save password</button></form>' +
-      '<script>const np=document.getElementById("np");document.getElementById("tg").onclick=()=>{np.type=np.type==="password"?"text":"password"};</script>',
+/** Reset flows. mode: ok | reject (password policy refuses everything) | keepold (old password keeps working) | reuse (link never expires). */
+function resetFlow(prefix: string, mode: string): void {
+  routes[`GET ${prefix}`] = page(
+    'Reset password',
+    `<form method="post" action="${prefix}"><label for="re">Email</label><input id="re" name="email" type="text" autocomplete="email"><button type="submit">Send reset link</button></form>`,
   );
-const BAD_LINK = page('Link problem', '<p role="alert">This reset link is invalid or has expired.</p>');
-routes['GET /reset/confirm'] = (req, res) => {
-  const token = new URL(req.url ?? '/', 'http://fixture').searchParams.get('token') ?? '';
-  const t = fixtureState.resetTokens.get(token);
-  if (!t || t.used) { res.statusCode = 400; return BAD_LINK(req, res); }
-  RESET_FORM(token)(req, res);
-};
-routes['POST /reset/confirm'] = async (req, res) => {
-  const form = new URLSearchParams(await readBody(req));
-  const t = fixtureState.resetTokens.get(form.get('token') ?? '');
-  if (!t || t.used || !form.get('password') || form.get('password') !== form.get('confirm')) { res.statusCode = 400; return BAD_LINK(req, res); }
-  t.used = true;
-  fixtureState.users.set(t.email, form.get('password')!);
-  redirect(res, '/login');
-};
+  routes[`POST ${prefix}`] = async (req, res) => {
+    const email = (new URLSearchParams(await readBody(req)).get('email') ?? '').toLowerCase();
+    if (fixtureState.users.has(email)) {
+      const token = `t${Math.random().toString(36).slice(2)}`;
+      fixtureState.resetTokens.set(token, { email, used: false, mode });
+      const link = `${origin(req)}${prefix}/confirm?token=${token}`;
+      fixtureState.mail.push({
+        id: `m${fixtureState.mail.length + 1}`, to: email, created: new Date().toISOString(),
+        html: `<p><img src="https://other.example/logo.png"><a href="https://other.example/logo">Our site</a></p><p><a href="${link}">Reset your password</a></p>`,
+        text: `Reset your password: ${link}`,
+      });
+    }
+    page('Check your email', '<p>If that account exists, we sent a reset link.</p>')(req, res);
+  };
+  const form = (token: string) =>
+    page(
+      'Choose a new password',
+      `<form method="post" action="${prefix}/confirm">` +
+        `<input type="hidden" name="token" value="${token}">` +
+        '<label for="np">New password</label><span><input id="np" name="password" type="password" autocomplete="new-password">' +
+        '<button type="button" id="tg" aria-label="Show password">Show</button></span>' +
+        '<label for="nc">Confirm password</label><input id="nc" name="confirm" type="password" autocomplete="new-password">' +
+        '<button type="submit">Save password</button></form>' +
+        '<script>const np=document.getElementById("np");document.getElementById("tg").onclick=()=>{np.type=np.type==="password"?"text":"password"};</script>',
+    );
+  const bad = page('Link problem', '<p role="alert">This reset link is invalid or has expired.</p>');
+  routes[`GET ${prefix}/confirm`] = (req, res) => {
+    const token = new URL(req.url ?? '/', 'http://fixture').searchParams.get('token') ?? '';
+    const t = fixtureState.resetTokens.get(token);
+    if (!t || (t.used && t.mode !== 'reuse')) { res.statusCode = 400; return bad(req, res); }
+    form(token)(req, res);
+  };
+  routes[`POST ${prefix}/confirm`] = async (req, res) => {
+    const f = new URLSearchParams(await readBody(req));
+    const t = fixtureState.resetTokens.get(f.get('token') ?? '');
+    if (!t || (t.used && t.mode !== 'reuse') || !f.get('password') || f.get('password') !== f.get('confirm')) { res.statusCode = 400; return bad(req, res); }
+    if (t.mode === 'reject') {
+      res.statusCode = 400;
+      return page('Choose a new password', '<p role="alert">Password must contain a unicorn</p><form method="post"><label for="np">New password</label><input id="np" type="password"></form>')(req, res);
+    }
+    t.used = true;
+    const pw = f.get('password')!;
+    if (t.mode === 'keepold') {
+      const set = fixtureState.altPasswords.get(t.email) ?? new Set<string>();
+      set.add(pw);
+      fixtureState.altPasswords.set(t.email, set);
+    } else fixtureState.users.set(t.email, pw);
+    redirect(res, '/login');
+  };
+}
+resetFlow('/reset', 'ok');
+resetFlow('/reset-reject', 'reject');
+resetFlow('/reset-keepold', 'keepold');
+resetFlow('/reset-reuse', 'reuse');
 
 /** Mock Mailpit HTTP API. */
 routes['GET /mailpit/api/v1/messages'] = (_req, res) => {
@@ -243,6 +262,16 @@ routes['POST /login-leaky'] = async (req, res) => {
   return html(loginPage('Wrong password'), 401)(req, res);
 };
 
+/** Redirect fixtures for auth-matrix. */
+routes['GET /to-403'] = (_req, res) => redirect(res, '/403', 302);
+routes['GET /403'] = page('Forbidden', '<p>You do not have access.</p>');
+routes['GET /to-home'] = (_req, res) => redirect(res, '/', 302);
+/** Signup form with no submit control at all. */
+routes['GET /signup-nobutton'] = page(
+  'Sign up',
+  '<form><label for="nb">Email</label><input id="nb" type="email" autocomplete="email"><label for="np1">Password</label><input id="np1" type="password" autocomplete="new-password"><label for="np2">Confirm password</label><input id="np2" type="password" autocomplete="new-password"></form>',
+);
+
 routes['GET /admin'] = (req, res) => {
   if (!sessionOf(req)) return redirect(res, '/login', 302);
   page('Admin', '<p>Admin console.</p>')(req, res);
@@ -281,7 +310,8 @@ routes['POST /login'] = async (req, res) => {
   const form = new URLSearchParams(await readBody(req));
   const email = (form.get('email') ?? '').toLowerCase();
   const registered = fixtureState.users.get(email);
-  const valid = registered !== undefined ? form.get('password') === registered : form.get('password') === FIXTURE_PASSWORD;
+  const given = form.get('password') ?? '';
+  const valid = registered !== undefined ? given === registered || !!fixtureState.altPasswords.get(email)?.has(given) : given === FIXTURE_PASSWORD;
   if (valid && email) {
     const sid = `s${Math.random().toString(36).slice(2)}`;
     sessions.add(sid);

@@ -41,15 +41,22 @@ export async function latestMessageTo(
   }
 }
 
-/** First http(s) link in the email HTML, resolved against `baseUrl`, or null. */
+const LIKELY = /reset|token|verify|confirm/i;
+
+/**
+ * A link from the email HTML on the same origin as `baseUrl` (never another host). Prefers one whose path or query
+ * looks like a reset/verify link, else the first same-origin link. Null when there is none.
+ */
 export function extractFirstLink(html: string, baseUrl: string): string | null {
+  const origin = new URL(baseUrl).origin;
+  const found: URL[] = [];
   const re = /<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
   for (let m = re.exec(html); m; m = re.exec(html)) {
     const href = (m[1] ?? m[2] ?? '').replace(/&amp;/g, '&').trim();
     try {
       const u = new URL(href, baseUrl);
-      if (u.protocol === 'http:' || u.protocol === 'https:') return u.href;
+      if ((u.protocol === 'http:' || u.protocol === 'https:') && u.origin === origin) found.push(u);
     } catch { /* not a URL */ }
   }
-  return null;
+  return (found.find((u) => LIKELY.test(u.pathname + u.search)) ?? found[0])?.href ?? null;
 }

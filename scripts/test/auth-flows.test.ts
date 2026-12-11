@@ -51,6 +51,13 @@ describe('mailpit helpers', () => {
     expect(extractFirstLink('<p>no link</p>', 'https://app.test')).toBeNull();
   });
 
+  it('only follows same-origin links and prefers the reset link', () => {
+    const html = '<a href="https://other.example/logo">logo</a> <a href="https://app.test/about">about</a> <a href="https://app.test/reset/confirm?token=abc">reset</a>';
+    expect(extractFirstLink(html, 'https://app.test')).toBe('https://app.test/reset/confirm?token=abc');
+    expect(extractFirstLink('<a href="https://other.example/x">x</a>', 'https://app.test')).toBeNull();
+    expect(extractFirstLink('<a href="https://app.test/about">a</a>', 'https://app.test')).toBe('https://app.test/about');
+  });
+
   it('returns null on timeout for an address with no mail', async () => {
     expect(await latestMessageTo(`${server.url}/mailpit`, 'nobody@example.test', Date.now(), 600, 100)).toBeNull();
   });
@@ -147,11 +154,54 @@ describe('auth-flows data-changing steps', () => {
   });
 });
 
+describe('reset password judgement', () => {
+  const approve = { create: true, edit: true };
+  const flow = (reset: string) => runFlows({
+    pages: { signup: '/signup-good', reset, login: '/login' }, modules: [mod('signup'), mod('reset-password')], mailpit: true, approve,
+  });
+  const serious = (r: ScanResult) => r.findings.filter((f) => f.severity === 'P0' || f.severity === 'P1');
+
+  it('raises no P0 or P1 when the reset itself is rejected', async () => {
+    const { result, data } = await flow('/reset-reject');
+    expect(serious(result)).toEqual([]);
+    expect(data.manual.some((m) => m.startsWith('reset could not be completed: ') && m.includes('unicorn'))).toBe(true);
+  });
+
+  it('raises a P0 when the old password keeps working after a successful reset', async () => {
+    const { result } = await flow('/reset-keepold');
+    expect(result.findings.find((f) => f.title.includes('old password still works'))).toMatchObject({ severity: 'P0', verified: true });
+  });
+
+  it('raises a P1 when the reset link can be reused', async () => {
+    const { result } = await flow('/reset-reuse');
+    expect(result.findings.find((f) => f.title.includes('link can be used a second time'))).toMatchObject({ severity: 'P1', verified: true });
+    expect(result.findings.some((f) => f.severity === 'P0')).toBe(false);
+  });
+});
+
+describe('robustness', () => {
+  it('keeps other modules when one step throws', async () => {
+    const { data, titles } = await runFlows({
+      pages: { signup: '/signup-nobutton', login: '/login-keyonly' },
+      modules: [mod('signup'), mod('email-password')],
+      approve: { create: true, edit: false },
+    });
+    expect(data.manual.some((m) => m.startsWith('signup could not be checked: '))).toBe(true);
+    expect(data.tested).toContain('email-password');
+    expect(has(titles, 'login breaks with browser/password-manager autofill')).toBe(true);
+  });
+
+  it('says so when there is no remember me control', async () => {
+    const { data } = await runFlows({ pages: { login: '/login-keyonly' }, modules: [mod('remember-me')] });
+    expect(data.manual.join(' ')).toMatch(/no remember me control/);
+  });
+});
+
 describe('signup that cannot be completed blindly', () => {
   const approve = { create: true, edit: false };
 
   it('fills extra required fields and completes', async () => {
-    const { ctx, result } = await runFlows({ pages: { signup: '/signup-extra' }, modules: [mod('signup')], approve });
+    const { ctx, result } = await runFlows({ pages: { signup: '/signup-extra', login: '/login' }, modules: [mod('signup')], approve });
     expect(fixtureState.users.has(`qa-test-${ctx.runId}@example.test`)).toBe(true);
     expect(result.findings.filter((f) => f.title.includes('did not complete'))).toEqual([]);
   });

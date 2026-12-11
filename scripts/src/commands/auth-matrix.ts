@@ -11,6 +11,7 @@ export type AuthMatrixData = { matrix: MatrixRow[]; warnings: string[] };
 
 const ANONYMOUS = 'anonymous';
 const NAV_TIMEOUT_MS = 15_000;
+const FORBIDDEN = /403|forbidden|unauthori[sz]ed|access denied|not allowed/i;
 
 const escapeRe = (c: string) => c.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
 
@@ -69,17 +70,21 @@ export async function authMatrix(ctx: Ctx, roles: string[], routes: string[], br
             continue;
           }
           const final = new URL(page.url());
-          // A redirect to the login page counts as denied even with HTTP 200; a route that is itself a login page does not.
-          const bounced = final.pathname !== want.pathname && loginLike(final.pathname, loginPath);
-          const actual: MatrixRow['actual'] = status >= 400 || bounced ? 'deny' : 'allow';
+          // R11: a redirect to a login page is a denial even with HTTP 200 (a route that is itself a login page is not).
+          // A redirect to a 403-style page is a denial. Any other redirect is only assumed to be access, so a P0 from it is unverified.
+          const moved = final.pathname.replace(/(.)\/+$/, '$1') !== want.pathname.replace(/(.)\/+$/, '$1');
+          const bounced = moved && loginLike(final.pathname, loginPath);
+          const forbidden = moved && !bounced && FORBIDDEN.test(`${final.pathname} ${await page.title()}`);
+          const actual: MatrixRow['actual'] = status >= 400 || bounced || forbidden ? 'deny' : 'allow';
+          const redirectedOnly = actual === 'allow' && moved;
           const expected = expectedFor(ctx, role, route);
           data.matrix.push({ role, route, expected, actual });
           const steps = [`Log in as ${role}`, `Open ${route}`];
           if (expected === 'deny' && actual === 'allow') {
             const shot = await screenshot(ctx, page, `matrix-${role}-${route}`);
             out.add({
-              title: `${role} can open ${route} but should be denied`, severity: 'P0', category: 'security', route, steps,
-              expected: 'HTTP 4xx or a redirect to the login page', actual: `HTTP ${status}, landed on ${final.pathname}`,
+              title: `${role} can open ${route} but should be denied`, severity: 'P0', category: 'security', route, steps, verified: !redirectedOnly,
+              expected: 'HTTP 4xx or a redirect to the login page', actual: redirectedOnly ? `HTTP ${status}, redirected to ${final.pathname} (not a login or 403 page, so access is assumed)` : `HTTP ${status}, landed on ${final.pathname}`,
               suggestedFix: 'Enforce the role check on the server for this route and its data.', screenshots: [shot], tags: ['access-control'],
             });
           } else if (expected === 'allow' && actual === 'deny') {

@@ -1,6 +1,7 @@
+import { appendFile, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { can, listCreated, markDeleted, readApproval, recordCreated, testLabel, writeApproval } from '../src/lib/approval.js';
 import { openRun } from '../src/lib/run.js';
 import { localRun, makeProject, minimalConfig, runFor } from './helpers.js';
@@ -80,4 +81,24 @@ test('CLI: --project / --run without a value exits 2', async () => {
 test('openRun rejects malformed run ids before touching the filesystem', async () => {
   const dir = await makeProject(minimalConfig());
   await expect(openRun(dir, '../x')).rejects.toThrow(/Invalid run id/);
+});
+
+test('readApproval fails closed on a corrupt approval.json, naming the file', async () => {
+  const ctx = await localRun();
+  await writeFile(join(ctx.runDir, 'approval.json'), '{"create": tru');
+  await expect(readApproval(ctx.runDir)).rejects.toThrow(/Corrupt approval file.*approval\.json/);
+  await writeFile(join(ctx.runDir, 'approval.json'), '[]');
+  await expect(readApproval(ctx.runDir)).rejects.toThrow(/Corrupt approval file/);
+});
+
+test('listCreated skips and warns on a truncated line, keeping good items', async () => {
+  const ctx = await localRun();
+  await recordCreated(ctx, { kind: 'o', label: 'l', locator: '/a', via: 'ui' });
+  await appendFile(join(ctx.runDir, 'created.jsonl'), '{"kind":"o","lab\n');
+  await recordCreated(ctx, { kind: 'o', label: 'l', locator: '/b', via: 'ui' });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const items = await listCreated(ctx.runDir);
+  expect(items.map((i) => i.locator)).toEqual(['/a', '/b']);
+  expect(warn).toHaveBeenCalledTimes(1);
+  warn.mockRestore();
 });

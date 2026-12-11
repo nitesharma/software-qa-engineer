@@ -12,7 +12,18 @@ const none = (): Approval => ({ create: false, edit: false, delete: false, fuzz:
 
 export async function readApproval(runDir: string): Promise<Approval> {
   try {
-    const raw = JSON.parse(await readFile(join(runDir, 'approval.json'), 'utf8'));
+    const file = join(runDir, 'approval.json');
+    const text = await readFile(file, 'utf8');
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      // Fail closed: never treat an unreadable approval as "approved" or silently as "none".
+      throw new Error(`Corrupt approval file (invalid JSON): ${file}`);
+    }
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      throw new Error(`Corrupt approval file (not an object): ${file}`);
+    }
     return { ...none(), ...raw };
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return none();
@@ -61,7 +72,17 @@ export async function listCreated(runDir: string): Promise<(CreatedItem & { dele
   const items = new Map<string, CreatedItem & { deleted: boolean }>();
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
-    const rec = JSON.parse(line);
+    let rec: any;
+    try {
+      rec = JSON.parse(line);
+    } catch {
+      console.warn(`warning: skipping unreadable line in ${createdFile(runDir)}: ${line.slice(0, 80)}`);
+      continue;
+    }
+    if (typeof rec !== 'object' || rec === null || typeof rec.locator !== 'string') {
+      console.warn(`warning: skipping malformed record in ${createdFile(runDir)}: ${line.slice(0, 80)}`);
+      continue;
+    }
     if (rec.deleted === true && rec.kind === undefined) {
       const it = items.get(rec.locator);
       if (it) it.deleted = true;

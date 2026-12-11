@@ -17,6 +17,8 @@ export const commands: Record<string, () => Promise<{ run(args: ParsedArgs): Pro
   'new-run': () => import('./commands/new-run.js'),
   approve: () => import('./commands/approve.js'),
   cleanup: () => import('./commands/cleanup.js'),
+  init: () => import('./commands/init.js'),
+  serve: () => import('./commands/serve.js'),
 };
 
 export class UsageError extends Error {}

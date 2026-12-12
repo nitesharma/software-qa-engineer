@@ -70,7 +70,7 @@ routes['GET /contact'] = page(
   'Contact',
   '<form id="contact" method="post" action="/contact"><label for="n">Name</label><input id="n" name="name" type="text">' +
     '<label for="em">Email</label><input id="em" name="email" type="email" required autocomplete="email">' +
-    '<label for="m">Message</label><textarea id="m" name="message"></textarea><button type="submit">Send</button></form>',
+    '<label for="m">Message</label><textarea id="m" name="message"></textarea><label for="t">Topic</label><input id="t" name="topic" type="text"><button type="submit">Send</button></form>',
 );
 
 routes['GET /low-contrast'] = html(
@@ -412,7 +412,7 @@ routes['POST /auth/v1/token'] = async (req, res) => {
   const ok = url.searchParams.get('grant_type') === 'password' && req.headers.apikey && body.password === FIXTURE_PASSWORD;
   res.writeHead(ok ? 200 : 400, { 'content-type': 'application/json' });
   res.end(JSON.stringify(ok
-    ? { access_token: 'fixture-access', refresh_token: 'fixture-refresh', token_type: 'bearer', expires_in: 3600, user: { id: 'u1', email: body.email } }
+    ? { access_token: `fixture-access.${Buffer.from(body.email ?? '').toString('base64url')}`, refresh_token: 'fixture-refresh', token_type: 'bearer', expires_in: 3600, user: { id: 'u1', email: body.email } }
     : { error: 'invalid_grant', error_description: 'Invalid login credentials' }));
 };
 
@@ -425,6 +425,59 @@ const SECURE_HEADERS: Record<string, string> = {
 };
 
 /** `secureHeaders: true` adds the recommended headers to every response and fixes the cookie and CORS bugs. */
+/** Contact form submissions (Task 10 fuzz). The reply echoes `message` unescaped (XSS) and a name over 255 chars is a 500. */
+export const fixtureContacts: Record<string, string>[] = [];
+routes['POST /contact'] = async (req, res) => {
+  const form = Object.fromEntries(new URLSearchParams(await readBody(req)));
+  if ((form.name ?? '').length > 255) { res.writeHead(500, { 'content-type': 'text/plain' }); res.end('column too long'); return; }
+  if (!form.email) {
+    html(`<!doctype html><html lang="en"><head><title>Contact</title></head><body><main><p role="alert">Email is required</p></main></body></html>`, 400)(req, res);
+    return;
+  }
+  fixtureContacts.push(form);
+  html(`<!doctype html><html lang="en"><head><title>Thanks</title></head><body><main><h1>Thanks</h1><p>We got: ${form.message ?? ''}</p></main></body></html>`)(req, res);
+};
+const esc = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+routes['GET /search'] = (req, res) => {
+  const q = new URL(req.url ?? '/', 'http://fixture').searchParams.get('q') ?? '';
+  html(`<!doctype html><html lang="en"><head><title>Search</title></head><body><main><form id="search" action="/search" method="get">` +
+    `<label for="q">Search</label><input id="q" name="q" type="search"><button>Go</button></form><p>Results for ${esc(q)}</p></main></body></html>`)(req, res);
+};
+routes['GET /checkout'] = page('Checkout', '<form id="pay" method="post" action="/checkout"><label for="c">Card number</label><input id="c" name="cardNumber"><label for="z">ZIP</label><input id="z" name="zip"><button>Pay</button></form>');
+
+/** Mock PostgREST (Task 11). Anonymous can read orders (bug); A and B see the same orders (bug); profiles are per user. */
+const sbUser = (req: IncomingMessage): string | null => {
+  const tok = /^Bearer fixture-access\.(.+)$/.exec(req.headers.authorization ?? '')?.[1];
+  return tok ? Buffer.from(tok, 'base64url').toString('utf8') : null;
+};
+const json = (res: ServerResponse, status: number, body: unknown) => {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(body));
+};
+routes['GET /rest/v1/'] = (req, res) => {
+  if (!req.headers.apikey) return json(res, 401, { message: 'No API key found in request' });
+  json(res, 200, { swagger: '2.0', paths: { '/': {}, '/profiles': {}, '/orders': {}, '/products': {}, '/rpc/do_thing': {} } });
+};
+prefixRoutes['GET /rest/v1/'] = (req, res) => {
+  if (!req.headers.apikey) return json(res, 401, { message: 'No API key found in request' });
+  const table = new URL(req.url ?? '/', 'http://fixture').pathname.replace('/rest/v1/', '');
+  const user = sbUser(req);
+  if (table === 'products') return json(res, 200, [{ id: 1, name: 'Bone' }, { id: 2, name: 'Ball' }]);
+  if (table === 'orders') return json(res, 200, [{ id: 10, total: 5 }, { id: 11, total: 7 }]);
+  if (table === 'profiles') return json(res, 200, user ? [{ email: user }] : []);
+  json(res, 404, { message: 'relation does not exist' });
+};
+
+/** Performance fixtures (Task 12). */
+routes['GET /slow-api'] = async (_req, res) => {
+  await new Promise((r) => setTimeout(r, 1500));
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end('{"ok":true}');
+};
+const BIG_JS = `/* ${'x'.repeat(1_200_000)} */\nwindow.big = 1;`;
+routes['GET /big.js'] = (_req, res) => { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(BIG_JS); };
+routes['GET /heavy'] = page('Heavy', '<p>Loads a big script and a slow API.</p><script src="/big.js"></script><script>fetch("/slow-api")</script>');
+
 export async function startFixtureServer(opts: { secureHeaders?: boolean } = {}): Promise<{ url: string; close(): Promise<void> }> {
   const server = createServer(async (req, res) => {
     if (opts.secureHeaders) {

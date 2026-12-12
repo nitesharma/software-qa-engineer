@@ -12,7 +12,9 @@
     "@axe-core/playwright": "^4.14.1",
     "@clerk/testing": "^2.3.17",
     "@playwright/test": "1.60.0",
+    "chrome-launcher": "^1.2.3",
     "gray-matter": "^4.0.3",
+    "lighthouse": "^13.8.0",
     "playwright": "1.60.0",
     "zod": "^4.6.7"
   },

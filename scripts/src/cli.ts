@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -89,6 +90,11 @@ export async function main(argv: string[]): Promise<number> {
 
 // No top-level await here: command modules import UsageError from this file, and a pending
 // top-level await would leave that import unresolved (Node exits with code 13).
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Compare real paths: the skill is installed as a symlink (~/.claude/skills/qa), so argv[1] is the
+// link path while import.meta.url is the resolved one.
+const invokedDirectly = (() => {
+  try { return !!process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href; } catch { return false; }
+})();
+if (invokedDirectly) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 }

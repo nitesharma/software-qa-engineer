@@ -66,3 +66,19 @@ describe('cli entry', () => {
     expect(code).toBe(0);
   }, 60_000);
 });
+
+describe('symlinked install', () => {
+  it('runs through a symlinked install path (~/.claude/skills/qa)', async () => {
+    const { execFile } = await import('node:child_process');
+    const { mkdtemp, symlink } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const link = join(await mkdtemp(join(tmpdir(), 'qa-link-')), 'qa');
+    await symlink(repo, link);
+    const tsx = join(repo, 'scripts', 'node_modules', '.bin', 'tsx');
+    const out = await new Promise<{ code: number; stderr: string }>((res) => {
+      execFile(tsx, [join(link, 'scripts', 'src', 'cli.ts')], (err, _o, stderr) => res({ code: err ? (err.code as number) : 0, stderr }));
+    });
+    expect(out.code).toBe(2); // main() ran: no command given is a usage error
+    expect(out.stderr).toContain('Unknown command');
+  }, 60_000);
+});

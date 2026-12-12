@@ -22,7 +22,8 @@ const PLAYWRIGHT_CONFIG = (baseUrl: string) => `import { defineConfig } from '@p
 export default defineConfig({
   testDir: '.',
   reporter: 'json',
-  use: { baseURL: ${JSON.stringify(baseUrl)} },
+  // replay sets QA_BASE_URL from .qa/config.json; the literal is the fallback for running specs by hand.
+  use: { baseURL: process.env.QA_BASE_URL ?? ${JSON.stringify(baseUrl)} },
 });
 `;
 
@@ -39,8 +40,8 @@ export async function run(args: ParsedArgs): Promise<void> {
 
   for (const d of [qa, join(qa, 'personas'), join(qa, 'scenarios'), join(qa, 'tests', 'web')]) await mkdir(d, { recursive: true });
 
-  const writeNew = async (p: string, content: string) => {
-    try { await writeFile(p, content, { flag: 'wx' }); note(p); } catch (e) {
+  const writeNew = async (p: string, content: string, mode?: number) => {
+    try { await writeFile(p, content, { flag: 'wx', ...(mode ? { mode } : {}) }); note(p); } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
     }
   };
@@ -53,7 +54,7 @@ export async function run(args: ParsedArgs): Promise<void> {
   };
   await writeNew(join(qa, 'config.json'), JSON.stringify(config, null, 2) + '\n');
   await writeNew(join(qa, 'tests', 'web', 'playwright.config.ts'), PLAYWRIGHT_CONFIG(baseUrl));
-  await writeNew(join(qa, '.env'), '');
+  await writeNew(join(qa, '.env'), '', 0o600); // secrets: owner-only
 
   const ignorePath = join(dir, '.gitignore');
   const existing = await readIfExists(ignorePath);

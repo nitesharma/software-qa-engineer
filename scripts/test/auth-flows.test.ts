@@ -229,6 +229,8 @@ describe('unconfirmed accounts and safety', () => {
     expect(out).not.toContain('frag9');
     expect(out).toContain('http://127.0.0.1:1/reset/confirm?<redacted>');
     expect(redactUrls('plain message? yes')).toBe('plain message? yes');
+    expect(redactUrls('goto http://app.test/reset/f3A9kQ2LmZ8xY7wV5tR1pN4 failed')).toBe('goto http://app.test/reset/<redacted> failed');
+    expect(redactUrls('goto http://app.test/account/settings failed')).toBe('goto http://app.test/account/settings failed');
   });
 
   it('skips the error-message probe on production without security approval', async () => {

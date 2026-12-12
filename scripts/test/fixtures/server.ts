@@ -367,6 +367,14 @@ routes['GET /login-noisy'] = html(
     '<label for="pc">Promo code</label><input id="pc" type="text" maxlength="6" inputmode="numeric"></main>' +
     '<footer><a href="/about">Sign up for our newsletter</a></footer></body></html>',
 );
+/** A login card whose own <footer> holds the sign-up link (must be detected), next to a site footer newsletter link (must not). */
+routes['GET /login-card'] = html(
+  '<!doctype html><html lang="en"><head><title>Log in</title></head><body><main><div class="card"><h1>Log in</h1>' +
+    '<form method="post" action="/login"><label for="ce">Email</label><input id="ce" name="email" type="email" autocomplete="username">' +
+    '<label for="cp">Password</label><input id="cp" name="password" type="password" autocomplete="current-password"><button type="submit">Log in</button></form>' +
+    '<footer>Don\'t have an account? <a href="/signup">Sign up</a></footer></div></main>' +
+    '<footer><a href="/about">Sign up for our newsletter</a></footer></body></html>',
+);
 routes['GET /signup-redirect'] = (_req, res) => { res.writeHead(302, { location: '/login' }); res.end(); };
 routes['GET /spa-login'] = html(
   '<!doctype html><html lang="en"><head><title>SPA</title></head><body><div id="root"></div>' +

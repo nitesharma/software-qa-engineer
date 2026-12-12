@@ -305,5 +305,8 @@ export async function validationMessages(page: Page): Promise<string> {
 
 /** Strips query strings and fragments from URLs in an error message so tokens never reach results. */
 export function redactUrls(msg: string): string {
-  return msg.replace(/(https?:\/\/\S*?)[?#]\S*/g, '$1?<redacted>');
+  return msg
+    .replace(/(https?:\/\/\S*?)[?#]\S*/g, '$1?<redacted>')
+    // token-like path segments (/reset/<token>): long runs of letters, digits, - and _
+    .replace(/(https?:\/\/[^\s/]+(?:\/[^\s/?#]*)*?)\/[A-Za-z0-9_-]{20,}(?=[/?\s]|$)/g, '$1/<redacted>');
 }

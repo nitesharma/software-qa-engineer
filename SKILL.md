@@ -97,7 +97,8 @@ On each key workflow, at both widths: refresh mid-flow, back and forward, double
 
 - Every workflow that was explored and works becomes `.qa/tests/web/<flow>.spec.ts`, using `getByRole` / `getByLabel` locators. Never use `waitForTimeout(` or any fixed sleep; wait on the state you need.
 - Credentials come from `process.env`, loaded from `.qa/.env`. The base URL comes from `process.env.QA_BASE_URL` (set by `replay`), through `.qa/tests/web/playwright.config.ts`.
-- Run the spec once and keep it only if it passes. `replay` runs them at the start of every later run.
+- A flow that creates, edits or deletes anything gets `@changes-data` in its test title. `replay` runs at the start of every later run, before you ask for approval, so it skips those tests unless create, edit and delete are all approved; run them after the approval step if needed.
+- Run the spec once and keep it only if it passes.
 
 ## 9. Evidence rule
 

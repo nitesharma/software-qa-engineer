@@ -77,6 +77,11 @@ describe('auth-detect', () => {
     expect(d.warnings.join()).toContain('no auth signals found on login page /login-noisy');
   });
 
+  it('finds a sign-up link in a login card footer but not in the site footer', async () => {
+    const d = await withPages({ login: '/login-card' });
+    expect(names(d)).toEqual(expect.arrayContaining(['email-password', 'signup']));
+  });
+
   it('skips a page that redirects elsewhere and warns', async () => {
     const d = await withPages({ signup: '/signup-redirect' });
     expect(names(d)).not.toContain('signup');

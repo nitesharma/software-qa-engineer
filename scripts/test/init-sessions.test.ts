@@ -38,6 +38,8 @@ describe('init', () => {
     expect(cfg.baseUrl).toBe('http://localhost:3000');
     expect(cfg.devCommand).toBe('npm run dev');
     expect(await readFile(join(dir, '.qa/tests/web/playwright.config.ts'), 'utf8')).toContain("testDir: '.'");
+    expect(await readFile(join(dir, '.qa/tests/web/playwright.config.ts'), 'utf8')).toContain('process.env.QA_BASE_URL ??');
+    expect((await stat(join(dir, '.qa/.env'))).mode & 0o077).toBe(0); // secrets file is owner-only
 
     await writeFile(join(dir, '.qa/config.json'), JSON.stringify({ ...cfg, marker: 1 }));
     await captureStdout(() => runInit(args(dir, { 'base-url': 'http://localhost:9999' })));

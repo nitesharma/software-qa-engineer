@@ -39,6 +39,19 @@ describe('replay', () => {
     expect(res.skippedReason).toBe('no saved tests');
   });
 
+  it('skips @changes-data tests unless create, edit and delete are approved', async () => {
+    const changing = `import { test, expect } from '@playwright/test';
+test('creates an order @changes-data', async ({ page }) => {
+  await page.goto('/about');
+  await expect(page.getByRole('heading', { name: 'Nope' })).toBeVisible({ timeout: 500 });
+});
+`;
+    const res = await replay({ '.qa/tests/web/playwright.config.ts': CONFIG, '.qa/tests/web/orders.spec.ts': changing, '.qa/tests/web/about.spec.ts': SPEC });
+    expect(res.findings.map((f) => f.title).join()).not.toContain('creates an order');
+    expect(res.findings).toHaveLength(1); // only the read-only failing test
+    expect((res.data as { note?: string }).note).toMatch(/@changes-data tests skipped \(not approved: create\)/);
+  }, 120_000);
+
   it('turns exactly the failing saved test into a REGRESSION finding', async () => {
     const res = await replay({ '.qa/tests/web/playwright.config.ts': CONFIG, '.qa/tests/web/about.spec.ts': SPEC });
     expect(res.status).toBe('ok');

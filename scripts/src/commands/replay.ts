@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ParsedArgs } from '../cli.js';
 import { UsageError } from '../cli.js';
+import { can, readApproval } from '../lib/approval.js';
 import { openRun, type Ctx } from '../lib/run.js';
 import { runScan, type Finding, type ScanOutput } from '../lib/result.js';
 
@@ -40,9 +41,14 @@ export async function replayScan(ctx: Ctx): Promise<ScanOutput> {
   const specs = (await readdir(testDir).catch(() => [] as string[])).filter((n) => n.endsWith('.spec.ts'));
   if (!specs.length) return { findings: [], skippedReason: 'no saved tests' };
 
+  // Saved flows that change data are tagged @changes-data; they replay only with create, edit and delete approved.
+  const approval = await readApproval(ctx.runDir);
+  const denied = (['create', 'edit', 'delete'] as const).map((c) => can(ctx, approval, c)).find((r) => !r.ok);
+  const skipChanging = denied ? `@changes-data tests skipped (${(denied as { reason: string }).reason})` : null;
   const cli = createRequire(join(toolRoot, 'package.json')).resolve('@playwright/test/cli');
   const stdout = await new Promise<string>((resolve, reject) => {
-    execFile(process.execPath, [cli, 'test', '--config', join(testDir, 'playwright.config.ts'), '--reporter=json'], {
+    const argv = [cli, 'test', '--config', join(testDir, 'playwright.config.ts'), '--reporter=json', ...(skipChanging ? ['--grep-invert', '@changes-data'] : [])];
+    execFile(process.execPath, argv, {
       cwd: ctx.projectDir,
       env: { ...process.env, NODE_PATH: join(toolRoot, 'node_modules'), QA_BASE_URL: ctx.config.baseUrl, FORCE_COLOR: '0' },
       maxBuffer: 64 * 1024 * 1024,
@@ -65,7 +71,7 @@ export async function replayScan(ctx: Ctx): Promise<ScanOutput> {
     evidence: {},
     tags: ['REGRESSION'],
   }));
-  return { findings, data: { specs: specs.length, stats: report.stats ?? null } };
+  return { findings, data: { specs: specs.length, stats: report.stats ?? null, ...(skipChanging ? { note: skipChanging } : {}) } };
 }
 
 export async function run(args: ParsedArgs): Promise<void> {

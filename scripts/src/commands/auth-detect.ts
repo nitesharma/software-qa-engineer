@@ -30,8 +30,14 @@ const PAGE_SCRIPT = `(() => {
   const visible = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
   const clean = (t) => (t || '').replace(/\\s+/g, ' ').trim();
   const texts = [];
+  // Skip the site's own header/footer/nav (newsletter "Sign up" etc.), but not a card or form footer
+  // inside the content, where "Don't have an account? Sign up" usually lives.
+  const siteChrome = (el) => {
+    const c = el.closest('footer, nav, header');
+    return !!c && !c.closest('main, form, article, section, dialog, [role=dialog], [role=main]');
+  };
   const add = (kind, sel) => document.querySelectorAll(sel).forEach((el) => {
-    if (!visible(el) || el.closest('footer, nav, header')) return;
+    if (!visible(el) || siteChrome(el)) return;
     const t = clean(el.tagName === 'INPUT' ? el.value : el.textContent);
     if (t && t.length <= 120) texts.push({ kind, text: t });
   });

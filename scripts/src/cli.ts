@@ -87,6 +87,8 @@ export async function main(argv: string[]): Promise<number> {
   }
 }
 
+// No top-level await here: command modules import UsageError from this file, and a pending
+// top-level await would leave that import unresolved (Node exits with code 13).
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exitCode = await main(process.argv.slice(2));
+  main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 }

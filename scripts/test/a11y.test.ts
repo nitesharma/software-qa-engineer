@@ -82,6 +82,11 @@ describe('a11y', () => {
     expect(await readFile(join(ctx.runDir, 'results', 'a11y.json'), 'utf8')).not.toContain('sk_live_SECRET123');
   });
 
+  it('reports small tap targets once per page and viewport, not again through axe', async () => {
+    const { res } = await scan('/tiny-buttons');
+    expect(res.findings.filter((x) => x.tags.includes('axe:target-size'))).toEqual([]);
+    expect(res.findings.filter((x) => x.tags.includes('target-size'))).toHaveLength(1);
+  });
   it('ignores visually hidden inputs and skip links for target size', async () => {
     const { res } = await scan('/hidden-inputs');
     expect(res.findings.filter((x) => x.tags.includes('target-size'))).toEqual([]);

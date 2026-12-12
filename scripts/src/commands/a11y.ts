@@ -113,7 +113,8 @@ async function scanPage(
   const add = (d: Omit<Draft, 'category' | 'route' | 'viewport' | 'steps' | 'verified'> & { verified?: boolean }) =>
     drafts.push({ ...base, steps, ...d });
 
-  const axe = await new AxeBuilder({ page }).withTags(AXE_TAGS).disableRules(['color-contrast']).analyze();
+  // contrast and target size have their own checks below; axe's versions would duplicate them.
+  const axe = await new AxeBuilder({ page }).withTags(AXE_TAGS).disableRules(['color-contrast', 'target-size']).analyze();
   for (const v of axe.violations) {
     const selectors = v.nodes.map((n) => n.target.map(String).join(' ')).filter(Boolean);
     add({

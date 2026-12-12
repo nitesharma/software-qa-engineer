@@ -2,7 +2,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { run as runHeaders } from '../src/commands/headers.js';
-import type { ScanResult } from '../src/lib/result.js';
+import { writeResult, type ScanResult } from '../src/lib/result.js';
 import { createRun } from '../src/lib/run.js';
 import { FIXTURE_COOKIE_VALUE, startFixtureServer } from './fixtures/server.js';
 import { makeProject, minimalConfig } from './helpers.js';
@@ -15,10 +15,15 @@ beforeAll(async () => {
 });
 afterAll(async () => { await plain.close(); await secure.close(); });
 
-async function scan(baseUrl: string) {
+async function scan(baseUrl: string, fromDiscover = false) {
   const dir = await makeProject(minimalConfig({ baseUrl }));
   const ctx = await createRun(dir);
-  await runHeaders({ command: 'headers', project: dir, run: ctx.runId, flags: { routes: '/,/api/data' }, positionals: [] });
+  if (fromDiscover) {
+    // discover records same-origin API calls as relative paths
+    await writeResult(ctx.runDir, { scan: 'discover', status: 'ok', startedAt: '', finishedAt: '', findings: [],
+      data: { byRole: { anonymous: { routes: ['/'], forms: [], api: [{ method: 'GET', url: '/api/data', status: 200, ms: 1, bytes: 12 }] } }, warnings: [] } });
+  }
+  await runHeaders({ command: 'headers', project: dir, run: ctx.runId, flags: fromDiscover ? {} : { routes: '/,/api/data' }, positionals: [] });
   const res = JSON.parse(await readFile(join(ctx.runDir, 'results', 'headers.json'), 'utf8')) as ScanResult;
   return { ctx, res };
 }
@@ -55,5 +60,11 @@ describe('headers', () => {
     for (const n of await readdir(join(ctx.runDir, 'results'))) {
       expect(await readFile(join(ctx.runDir, 'results', n), 'utf8')).not.toContain(FIXTURE_COOKIE_VALUE);
     }
+  });
+
+  it('reads routes and relative API paths from discover', async () => {
+    const { res } = await scan(plain.url, true);
+    expect(res.status).toBe('ok');
+    expect(res.findings.some((f) => /CORS/.test(f.title) && f.route === '/api/data')).toBe(true);
   });
 });

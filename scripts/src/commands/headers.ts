@@ -27,7 +27,7 @@ async function pickRoutes(ctx: Ctx, flag: string | undefined, warnings: string[]
     for (const route of r.routes) out.add(route);
     for (const a of r.api) {
       if (a.blocked || a.method !== 'GET') continue;
-      const u = new URL(a.url);
+      const u = new URL(a.url, base);
       if (u.origin === base.origin) out.add(u.pathname + u.search);
     }
   }

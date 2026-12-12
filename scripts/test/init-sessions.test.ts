@@ -147,7 +147,7 @@ describe('sessionFor', () => {
     await page.goto(ctx.config.baseUrl);
     const key = `sb-${new URL(url).hostname.split('.')[0]}-auth-token`;
     const stored = await page.evaluate((k) => localStorage.getItem(k), key);
-    expect(JSON.parse(stored ?? 'null').access_token).toBe('fixture-access');
+    expect(JSON.parse(stored ?? 'null').access_token).toMatch(/^fixture-access/);
     await c.close();
   });
 

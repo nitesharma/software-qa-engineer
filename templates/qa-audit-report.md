@@ -19,6 +19,32 @@
 ### Key Findings
 - High-level summary of the overall software stability, UI polish, and backend resilience.
 
+### Scorecard (out of 10, verified findings only)
+
+Each score is `max(0, 100 - 25·P0 - 10·P1 - 4·P2 - 1·P3) / 10`. Overall is the mean of the five.
+
+| Security | Accessibility | Performance | UX | Reliability | Overall |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 10 | 10 | 10 | 10 | 10 | **10** |
+
+> On a production run, a banner goes above the summary:
+> `> ⚠️ Run against PRODUCTION (<host>). Approved: <categories>.`
+
+---
+
+## Persona × Scenario Grid
+
+| Scenario | Persona | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| [Scenario name] | [Persona name] | PASS / FAIL / BLOCKED | |
+
+---
+
+## Auth Modules
+- **Tested**: [modules the app has and that ran]
+- **Skipped** [module]: [reason, e.g. not approved: create]
+- **Needs a manual check**: [e.g. real password-manager save/fill]
+
 ---
 
 ## Test Execution Matrix
@@ -99,6 +125,25 @@ Both actions use identical filled styling. Users cannot discern primary vs destr
 
 #### Suggested Fix
 Change "Delete Team" to variant `destructive-outline` (`border: 1px solid #f87171; color: #f87171;`, 5.38:1 on `#27272a`) behind a confirmation dialog, and style "Save Changes" as the single primary button with `#ffffff` on `#2563eb` (ratio 5.17:1).
+
+---
+
+## Unverified: needs a check
+- **[P1] [Title]** (`/route`): what was seen
+  - To confirm: [steps]; expected: [expected]
+
+---
+
+## Scans Skipped or Errored
+- **[scan]**: skipped: [reason]
+
+---
+
+## Test Data Created and Not Deleted
+
+| Kind | Label | Locator | Via |
+| :--- | :--- | :--- | :--- |
+| account | qa-test-<runId> | user:qa-test-<runId>@example.test | ui |
 
 ---
 

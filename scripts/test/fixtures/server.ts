@@ -10,14 +10,27 @@ export function html(body: string, status = 200): Route {
   };
 }
 
+/** Requests served by a `secureHeaders` fixture server (every response gets the recommended headers). */
+const secureReqs = new WeakSet<IncomingMessage>();
+export const FIXTURE_COOKIE_VALUE = 'fx-cookie-value-9d2c';
+/** Default mode: a session-like cookie with no HttpOnly and no SameSite. Secure mode: a well-flagged one. */
+function withCookie(inner: Route): Route {
+  return (req, res) => {
+    res.setHeader('set-cookie', secureReqs.has(req)
+      ? `fx_sess=${FIXTURE_COOKIE_VALUE}; Path=/; HttpOnly; SameSite=Lax`
+      : `fx_sess=${FIXTURE_COOKIE_VALUE}; Path=/`);
+    return inner(req, res);
+  };
+}
+
 /** Route table keyed by "METHOD /path". Later tasks add entries here (deliberate bugs, mock Mailpit, mock Supabase). */
 export const routes: Record<string, Route> = {
-  'GET /': html(
+  'GET /': withCookie(html(
     '<!doctype html><html lang="en"><head><title>Fixture</title><style>nav a{display:inline-block;padding:4px 8px}</style></head><body><main><h1>Fixture app</h1><nav>' +
     '<a href="/danger">Danger</a> <a href="/flaky">Flaky</a> <a href="/stream">Stream</a> <a href="/about">About</a> <a href="/products-list">Products</a> <a href="/logout">Log out</a> ' +
     '<a href="/external">External</a> <a href="/spa">SPA</a> <a href="/contact">Contact</a> <a href="/dashboard">Dashboard</a>' +
     '</nav></main><script>fetch("/api/ping")</script></body></html>',
-  ),
+  )),
 };
 
 const page = (title: string, body: string) =>
@@ -91,6 +104,18 @@ routes['GET /members'] = (req, res) => {
   if (!sessionOf(req)) return redirect(res, '/login', 302);
   res.setHeader('cache-control', 'no-store');
   html('<!doctype html><html lang="en"><head><title>Members</title></head><body><main><h1>Members</h1><p style="color:#cbd5e1;background:#fff">Pale member text</p></main></body></html>')(req, res);
+};
+
+/** Default mode reflects any Origin with credentials (a P0 CORS bug); secure mode allows only its own origin. */
+routes['GET /api/data'] = (req, res) => {
+  const o = req.headers.origin;
+  const own = `http://${req.headers.host}`;
+  const allow = secureReqs.has(req) ? (o === own ? own : undefined) : o;
+  res.writeHead(200, {
+    'content-type': 'application/json',
+    ...(allow ? { 'access-control-allow-origin': allow, 'access-control-allow-credentials': 'true' } : {}),
+  });
+  res.end('{"items":[]}');
 };
 
 async function readBody(req: IncomingMessage): Promise<string> {
@@ -391,8 +416,21 @@ routes['POST /auth/v1/token'] = async (req, res) => {
     : { error: 'invalid_grant', error_description: 'Invalid login credentials' }));
 };
 
-export async function startFixtureServer(): Promise<{ url: string; close(): Promise<void> }> {
+const SECURE_HEADERS: Record<string, string> = {
+  'content-security-policy': "default-src 'self'; frame-ancestors 'none'",
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'strict-origin-when-cross-origin',
+  'strict-transport-security': 'max-age=31536000; includeSubDomains',
+};
+
+/** `secureHeaders: true` adds the recommended headers to every response and fixes the cookie and CORS bugs. */
+export async function startFixtureServer(opts: { secureHeaders?: boolean } = {}): Promise<{ url: string; close(): Promise<void> }> {
   const server = createServer(async (req, res) => {
+    if (opts.secureHeaders) {
+      secureReqs.add(req);
+      for (const [k, v] of Object.entries(SECURE_HEADERS)) res.setHeader(k, v);
+    }
     const path = new URL(req.url ?? '/', 'http://fixture').pathname;
     const prefix = Object.keys(prefixRoutes).find((k) => `${req.method} ${path}`.startsWith(k));
     const route = routes[`${req.method} ${path}`] ?? (prefix ? prefixRoutes[prefix] : undefined);

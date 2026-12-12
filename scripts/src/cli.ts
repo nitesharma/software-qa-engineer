@@ -22,6 +22,7 @@ export const commands: Record<string, () => Promise<{ run(args: ParsedArgs): Pro
   'auth-matrix': () => import('./commands/auth-matrix.js'),
   cleanup: () => import('./commands/cleanup.js'),
   discover: () => import('./commands/discover.js'),
+  headers: () => import('./commands/headers.js'),
   init: () => import('./commands/init.js'),
   serve: () => import('./commands/serve.js'),
 };

@@ -6,83 +6,29 @@ This guide details exact verification techniques for text contrast, button hiera
 
 ## 1. Automated Text Contrast & Legibility Verification
 
-### WCAG 2.1 Contrast Standards
+### WCAG 2.2 Contrast Standards (1.4.3 / 1.4.6 / 1.4.11)
 - **Standard Body Text** (< 18pt / 24px normal font): Minimum **4.5:1** (AA) / **7:1** (AAA).
-- **Large Text** (≥ 18pt / 24px or ≥ 14pt / 18.5px bold): Minimum **3.0:1** (AA) / **4.5:1** (AAA).
+- **Large Text** (≥ 18pt / 24px, or ≥ 14pt / 18.66px bold): Minimum **3.0:1** (AA) / **4.5:1** (AAA).
 - **UI Components & Icons**: Minimum **3.0:1** against adjacent background.
 
 ### In-Browser Contrast Calculation Script
-Run this script via Playwright `browser_evaluate` or Browser-Use to scan elements for contrast failures:
+The script scans for contrast failures. It:
+- checks every visible element that directly contains text (not just a fixed list of tags);
+- converts any CSS colour format (`rgb`, `oklch`, `color()`, named colours) to sRGB;
+- composites semi-transparent backgrounds and text colours up the ancestor chain, ending on the white page canvas;
+- applies the large-text threshold (3:1) for text ≥ 24px, or ≥ 18.66px when bold (font-weight ≥ 700);
+- marks text over background images or gradients as `needsManualCheck` instead of guessing a ratio;
+- skips disabled controls, which WCAG 1.4.3 exempts (report them as a usability issue, not a contrast failure).
 
-```javascript
-(() => {
-  function getLuminance(r, g, b) {
-    const a = [r, g, b].map(v => {
-      v /= 255;
-      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-    });
-    return a[0] * 0.2126 + a[1] * 0.7152 + a[2] * 0.0722;
-  }
+The script lives in one place: `scripts/src/browser/contrast-scan.js`. It is a single expression that returns `{failures, totalFailures, needsManualCheck}`. Run it with `page.evaluate(fs.readFileSync('scripts/src/browser/contrast-scan.js', 'utf8'))`, or paste the file into the DevTools console.
 
-  function parseRGB(colorStr) {
-    const m = colorStr.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-    return m ? [parseInt(m[1]), parseInt(m[2]), parseInt(m[3])] : null;
-  }
-
-  function contrastRatio(rgb1, rgb2) {
-    const lum1 = getLuminance(...rgb1);
-    const lum2 = getLuminance(...rgb2);
-    const brightest = Math.max(lum1, lum2);
-    const darkest = Math.min(lum1, lum2);
-    return (brightest + 0.05) / (darkest + 0.05);
-  }
-
-  const results = [];
-  const elements = document.querySelectorAll('p, span, h1, h2, h3, h4, h5, h6, a, button, label, input');
-
-  elements.forEach(el => {
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return;
-
-    const textColor = parseRGB(style.color);
-    let bgColor = parseRGB(style.backgroundColor);
-
-    // If bg is transparent, traverse up parent tree
-    let parent = el.parentElement;
-    while ((!bgColor || style.backgroundColor.includes('rgba(0, 0, 0, 0)')) && parent) {
-      const pStyle = window.getComputedStyle(parent);
-      const parsed = parseRGB(pStyle.backgroundColor);
-      if (parsed && !pStyle.backgroundColor.includes('rgba(0, 0, 0, 0)')) {
-        bgColor = parsed;
-        break;
-      }
-      parent = parent.parentElement;
-    }
-
-    if (textColor && bgColor) {
-      const ratio = contrastRatio(textColor, bgColor);
-      if (ratio < 4.5 && el.textContent.trim().length > 0) {
-        results.push({
-          tag: el.tagName,
-          text: el.textContent.trim().substring(0, 40),
-          ratio: ratio.toFixed(2),
-          textColor: style.color,
-          bgColor: `rgb(${bgColor.join(',')})`,
-          className: el.className
-        });
-      }
-    }
-  });
-
-  return results.slice(0, 15);
-})();
-```
+Limits: the script cannot see text drawn in images, canvas or SVG `<text>` fills; it does not check placeholder colour separately from the field value (inspect `::placeholder` manually); and it does not model `mix-blend-mode`, filters or overlapping positioned elements that are not ancestors. Confirm any borderline result (within ±0.2 of the threshold) with a colour picker on a screenshot.
 
 ### High-Risk Contrast Traps
-1. **Dark-on-Dark Traps**: Slate gray `#64748b` on dark theme `#0f172a` (ratio ~2.8:1 FAIL).
-2. **Light-on-Light Traps**: Pale silver `#cbd5e1` on white `#ffffff` (ratio ~1.6:1 FAIL).
+1. **Dark-on-Dark Traps**: Slate gray `#475569` on dark theme `#0f172a` (ratio ~2.4:1 FAIL).
+2. **Light-on-Light Traps**: Pale silver `#cbd5e1` on white `#ffffff` (ratio ~1.5:1 FAIL).
 3. **Muted Text / Disclaimers**: Small terms of service or timestamp text styled in overly faded colors.
-4. **Disabled Inputs & Buttons**: Text faded to complete illegibility.
+4. **Disabled Inputs & Buttons**: Exempt from WCAG 1.4.3, but text faded to complete illegibility is still a usability defect (report as UX, not a WCAG failure).
 5. **Form Field Placeholders**: Gray text in inputs that doesn't meet minimum contrast.
 
 ---

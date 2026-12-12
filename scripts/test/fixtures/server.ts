@@ -478,7 +478,7 @@ const BIG_JS = `/* ${'x'.repeat(1_200_000)} */\nwindow.big = 1;`;
 routes['GET /big.js'] = (_req, res) => { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(BIG_JS); };
 routes['GET /heavy'] = page('Heavy', '<p>Loads a big script and a slow API.</p><script src="/big.js"></script><script>fetch("/slow-api")</script>');
 
-export async function startFixtureServer(opts: { secureHeaders?: boolean } = {}): Promise<{ url: string; close(): Promise<void> }> {
+export async function startFixtureServer(opts: { secureHeaders?: boolean; port?: number } = {}): Promise<{ url: string; close(): Promise<void> }> {
   const server = createServer(async (req, res) => {
     if (opts.secureHeaders) {
       secureReqs.add(req);
@@ -499,10 +499,17 @@ export async function startFixtureServer(opts: { secureHeaders?: boolean } = {})
       res.end('fixture error');
     }
   });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  await new Promise<void>((r) => server.listen(opts.port ?? 0, '127.0.0.1', r));
   const { port } = server.address() as AddressInfo;
   return {
     url: `http://127.0.0.1:${port}`,
     close: () => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }),
   };
+}
+
+// `npx tsx test/fixtures/server.ts --port 4555` serves the fixture app for manual smoke tests.
+if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+  const i = process.argv.indexOf('--port');
+  const port = i > 0 ? Number(process.argv[i + 1]) : 4555;
+  startFixtureServer({ port }).then((s) => console.log(`fixture app on ${s.url}`));
 }

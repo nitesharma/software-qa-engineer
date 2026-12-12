@@ -14,6 +14,36 @@ Unlike superficial sanity checkers that only verify whether a URL loads without 
 
 ---
 
+## Install and use `/qa` (Claude Code)
+
+`/qa` tests your **own** builds (web apps, SaaS, admin panels, ERPs, landing pages): accessibility and contrast, security headers and cookies, form fuzzing, login / sign-up / reset flows, access by role, Supabase RLS, performance, personas and scenarios, and saved regression tests. It asks before it creates, edits or deletes anything, on every environment.
+
+```bash
+git clone <this repo> && cd software-qa-engineer
+./install.sh
+```
+
+`install.sh` links the repo to `~/.claude/skills/qa` (it refuses if something else is already there), runs `npm install` in `scripts/`, and installs Playwright's Chromium.
+
+Then, in Claude Code inside the project you want to test:
+
+| Command | What it does |
+| :--- | :--- |
+| `/qa` | Full run: replay saved tests, discover, ask before changing data, scans, scenarios, exploratory testing, report |
+| `/qa auth` | Login, sign-up, forgot password, confirm-password, show/hide, saved logins, remember me, logout, access by role |
+| `/qa a11y` | Accessibility, contrast, horizontal overflow, tap-target size |
+| `/qa security` | Headers, cookies, CORS, access matrix, Supabase RLS |
+| `/qa personas` | Propose personas and scenarios from your project for you to approve |
+| `/qa scenarios` / `/qa scenario <name>` / `/qa persona <name>` | Run approved scenarios |
+
+Notes:
+- Requires Node 20+. Playwright is pinned to 1.60 because newer versions can't install Chromium on macOS 13.
+- Secrets go in `<project>/.qa/.env` (add `.qa/.env` and `.qa/runs/` to `.gitignore`); they are never printed or written to results.
+- Saved regression tests live in `<project>/.qa/tests/web/`. `replay` runs them with the skill's own Playwright; to run them yourself, `npm i -D @playwright/test` in the project.
+- The CLI can be used directly: `npx tsx ~/.claude/skills/qa/scripts/src/cli.ts <command> --project . --run <id>`.
+
+---
+
 ## Architecture & Core Philosophy
 
 Built on proven SDET principles distilled from Joe Colantonio's *Automation Awesomeness*, Simon Stewart (creator of Selenium WebDriver), and Angie Jones:
@@ -32,7 +62,12 @@ Built on proven SDET principles distilled from Joe Colantonio's *Automation Awes
 ├── SKILL.md                                        # Master Agent Skill specification
 ├── README.md                                       # Documentation & multi-tool usage guide
 ├── LICENSE                                         # MIT License
+├── install.sh                                      # Links the skill and installs the CLI
+├── scripts/                                        # qa-tools CLI (TypeScript, Playwright)
 ├── references/
+│   ├── auth-and-session-checks.md                  # Exploratory auth & session checks
+│   ├── persona-guide.md                            # How personas & scenarios are derived
+│   ├── stack-notes/                                # Supabase, Clerk, Next.js, Shopify notes
 │   ├── automation-awesomeness-rules.md             # SDET & synchronization rules
 │   ├── boundary-fuzzing-payloads.md                # Boundary value analysis & fuzzing strings
 │   └── ui-contrast-and-design-system-audit.md      # WCAG contrast scripts & button hierarchy
